@@ -57,6 +57,11 @@ export async function restorePaths(worktree: string, since: string, paths: strin
   }
 }
 
+export async function resetWorktree(worktree: string, to: string): Promise<void> {
+  await mustExec("git", ["reset", "-q", "--hard", to], { cwd: worktree });
+  await mustExec("git", ["clean", "-q", "-fd"], { cwd: worktree });
+}
+
 export async function log(worktree: string, since: string): Promise<string> {
   return (await mustExec("git", ["log", "--oneline", `${since}..HEAD`], { cwd: worktree })).trim();
 }

@@ -53,6 +53,7 @@ export async function openPr(ctx: Ctx, run: Run): Promise<void> {
   const commits = await log(s.worktree, s.baseCommit);
   const full = [
     body.trim(),
+    ...(ctx.tracker.kind === "github" ? [``, `Closes #${s.ticket.id}`] : s.ticket.url ? [``, `Ticket: ${s.ticket.url}`] : []),
     ``,
     `### Commits`,
     "```",
@@ -106,6 +107,14 @@ export async function openPr(ctx: Ctx, run: Run): Promise<void> {
   run.log("pr", "tracker", { action: "comment+in-review", url: s.pr.url });
   ok(`Ticket ${s.ticket.id} updated in ${ctx.tracker.kind}: comment added, moved to In Review`);
   run.log("pr", "stage_end", { url: s.pr.url });
+
+  // Environments are per-feature and disposable: tear the database down now;
+  // the worktree stays until the branch merges (`factory clean <run>`).
+  if (s.env) {
+    await ctx.env.destroy(s.env);
+    run.log("pr", "info", { teardown: s.env.resources });
+    ok(`Environment torn down ${c.gray(`(${s.env.resources.container ?? s.env.kind})`)}`);
+  }
   run.setStatus("done");
 
   gate(`human code review and merge${s.pr.url ? `: ${s.pr.url}` : ""}`);

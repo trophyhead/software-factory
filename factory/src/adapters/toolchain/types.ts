@@ -22,4 +22,11 @@ export interface Toolchain {
   migrate(cwd: string, env: Record<string, string>): Promise<CheckResult>;
   /** Files that count as tests, for locking and reporting. */
   isTestFile(path: string): boolean;
+  /**
+   * Whether a compile error in a new test only means the code under test
+   * doesn't exist yet (fine before the change) rather than a broken test
+   * (which must be fixed before the test is locked). Java: "cannot find
+   * symbol"; C#: CS0103/CS0117/CS1061.
+   */
+  isPendingImplementation(failure: string): boolean;
 }

@@ -1,0 +1,90 @@
+# ──────────────────────────────────────────────────────────────────────────────
+#  baseline.policy.yaml — the organization's floor, shipped with the engine.
+#
+#  Every project's factory.policy.yaml is merged onto this, and a project can
+#  only make it stricter: denied paths and patterns add up, allowed commands
+#  and models are limited to what is listed here, and loop limits and budgets
+#  take the lower value. See factory/src/policy-merge.ts.
+#
+#  Owned by whoever owns the factory (platform or security), changed through a
+#  reviewed release of the engine, never by a project team on its own.
+#  Run `npm run factory -- policy:show` to see the effective policy.
+# ──────────────────────────────────────────────────────────────────────────────
+version: 1
+
+paths:
+  # Secrets and credentials, in any project, in any language.
+  denied:
+    - "**/.env"
+    - "**/.env.*"
+    - "**/*.pem"
+    - "**/*.key"
+    - "**/*.pfx"
+    - "**/*.p12"
+    - "**/id_rsa*"
+    - "**/.npmrc"
+    - "**/secrets/**"
+    - "**/.aws/**"
+    - "**/.ssh/**"
+
+commands:
+  # Every command any project may offer its agents: build, test and read-only git
+  # for the stacks the org supports. A project picks a subset.
+  allowed:
+    - npm test
+    - npm run test
+    - npm run typecheck
+    - npx vitest
+    - npx tsc
+    - mvn -q test
+    - mvn test
+    - ./gradlew test
+    - dotnet build
+    - dotnet test
+    - git status
+    - git diff
+    - git log
+    - git show
+    - ls
+  # Network, publishing, history rewriting, installs and direct database access.
+  deniedPatterns:
+    - "curl "
+    - "wget "
+    - "ssh "
+    - "scp "
+    - "git push"
+    - "git commit"
+    - "git checkout"
+    - "git reset"
+    - "npm install"
+    - "npm i "
+    - "npm publish"
+    - "rm -rf"
+    - "psql"
+    - "sqlplus"
+    - "DATABASE_URL"
+    - ".env"
+
+models:
+  # Models approved for use with company code (data-handling terms reviewed).
+  allowed: [opus, sonnet, haiku]
+
+loop:
+  # Ceilings. A project may set lower values, never higher.
+  maxCodeIterations: 6
+  noProgressRepeats: 3
+  maxReviewFixRounds: 2
+  maxDesignTurns: 20
+  stageTimeoutMinutes: 30
+
+budgets:
+  # Ceilings, USD at API list price.
+  perStageUsd:
+    design: 6.00
+    tests: 4.00
+    code: 12.00
+    review: 6.00
+    pr: 1.00
+  perRunUsd: 25.00
+  perDeveloperDailyUsd: 100.00
+  warnAtFraction: 0.8

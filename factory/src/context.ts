@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadConfig, loadPolicy, type FactoryConfig, type Policy, type StageName } from "./config.js";
+import { loadConfig, loadPolicyReport, type FactoryConfig, type Policy, type PolicyReport, type StageName } from "./config.js";
 import { createTracker } from "./adapters/tracker/index.js";
 import { createEnvironment } from "./adapters/environment/index.js";
 import { createRuntime } from "./adapters/runtime/index.js";
@@ -15,7 +15,9 @@ import { c, info, usd, warn } from "./util/term.js";
 /** Everything a stage needs, wired from config. Stages depend on interfaces only. */
 export interface Ctx {
   cfg: FactoryConfig;
+  /** The effective policy: project policy merged onto the org baseline. */
   policy: Policy;
+  policySources: Omit<PolicyReport, "policy">;
   tracker: TrackerAdapter;
   env: EnvironmentProvider;
   runtime: AgentRuntime;
@@ -26,9 +28,11 @@ export interface Ctx {
 
 export function createCtx(): Ctx {
   const cfg = loadConfig();
+  const { policy, ...policySources } = loadPolicyReport(cfg.root);
   return {
     cfg,
-    policy: loadPolicy(cfg.root),
+    policy,
+    policySources,
     tracker: createTracker(cfg),
     env: createEnvironment(cfg),
     runtime: createRuntime(cfg),

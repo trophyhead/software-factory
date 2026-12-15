@@ -28,9 +28,11 @@ export async function intake(ctx: Ctx, ticketId: string): Promise<Run> {
   if (spentToday > 0) info(c.gray(`${developer} has used ${usd(spentToday)} of ${usd(policy.budgets.perDeveloperDailyUsd)} today.`));
 
   const snapshot = latestSnapshot(cfg.root);
-  const id = `${ticket.id.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${randomBytes(2).toString("hex")}`;
-  const slug = ticket.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
-  const branch = `factory/${ticket.id}-${slug}`;
+  const suffix = randomBytes(2).toString("hex");
+  const id = `${ticket.id.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${suffix}`;
+  const slug = ticket.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-+|-+$/g, "");
+  // The run id is in the branch name, so the same ticket can be run again without colliding.
+  const branch = `factory/${ticket.id}-${suffix}-${slug}`.replace(/-+$/, "");
   const worktree = join(cfg.workspace.worktrees, id);
   const baseCommit = await head(repo, cfg.target.baseBranch);
 
@@ -46,6 +48,8 @@ export async function intake(ctx: Ctx, ticketId: string): Promise<Run> {
     baseCommit,
   });
   run.log("intake", "stage_start", { ticket: ticket.id, developer, tracker: ctx.tracker.kind });
+  // Which rules governed this run: both policy files' hashes, and anything the baseline overrode.
+  run.log("intake", "info", { policy: ctx.policySources });
   await ctx.tracker.accept(ticket.id, developer);
   run.log("intake", "tracker", { action: "accept", status: "In Progress" });
   ok(`Run ${c.bold(id)} opened · ticket marked In Progress in ${ctx.tracker.kind}`);

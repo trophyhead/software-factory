@@ -1,0 +1,16 @@
+{
+  "verdict": "approve",
+  "summary": "The change matches design SF-102 rev 2. I checked computeExpirationDate in src/domain/term.ts:16-25 by hand against every AC. It uses only UTC getters and Date.UTC. A Feb 29 effective date clamps to Feb 28 of the next year. All other dates keep their month and day and move to year + 1. The 365-day literal is gone. Signature, exports, termDays, isValidDate and DAY_MS are unchanged. No new dependencies, and the domain stays pure.\n\nTraced cases:\n- 2027-03-01 → 2028-03-01 (366 days)\n- 2028-02-28 → 2029-02-28 (366 days)\n- 2028-02-29 → 2029-02-28 (365 days)\n- 2027-02-28 → 2028-02-28 (365 days)\n\nAll four match AC1-AC4 and AC7.\n\nThe tests are sound. The AC6 and AC7 loops cover 2026-01-01 to 2033-12-31, which is 2,922 days (8 × 365 + 2 leap days), and both length assertions are correct. The AC7 expected value comes from an independent string-range check of Feb 29 in (E, X], not from the implementation's own calendar logic, as the design requires. The Feb 29 list (2028 and 2032) covers every expiration up to 2034-12-31. The 2026-2033 range includes Feb 29 effective dates, so a wrong clamp, a local-time getter or the old 365-day logic would all fail these tests.\n\nThe fix commit (ab29ed1) touches only term.ts, so the locked tests from abf9d4a are unchanged (AC8). The AC9 spec uses test IDs that exist in public/index.html (lines 41-62). The value it checks comes from repositories.ts:39 (expiration_date::text) through public/app.js:102 ('Expiration date: ...'), so the assertion text matches. Insured 4 and the marine_cargo option exist in the seed and in the UI.\n\nI could not run typecheck, the unit tests or e2e here: the review policy allows only git status, diff, log and show. This review is from reading and tracing the code, so CI or the human reviewer should still run npm run typecheck, npm test and npm run e2e.\n\nNo same-pattern issues: the only other day-count code is termDays, which is correct for day differences and out of scope.",
+  "findings": [
+    {
+      "severity": "nit",
+      "confidence": "high",
+      "category": "test-quality",
+      "file": "tests/unit/term.test.ts",
+      "line": 71,
+      "title": "The AC7 list of Feb 29 dates is hardcoded and goes stale if the loop range is widened",
+      "detail": "feb29s is a fixed list, [\"2028-02-29\", \"2032-02-29\"]. It is correct for effective dates 2026-2033, whose terms end by 2034-12-31. If someone widens the allDates range (for example to 2036), the leap day 2036-02-29 is missing from the list. The expected value would then be 365 for terms that really run 366 days, and the test would fail even though the code is right. It can't hide a bug in the current range.",
+      "suggestedFix": "Build the list from the calendar instead, which keeps the check independent of the implementation: `const feb29s = allDates(\"2026-01-01\", \"2034-12-31\").filter((d) => d.slice(5) === \"02-29\");` Or compute the end bound from the loop range."
+    }
+  ]
+}

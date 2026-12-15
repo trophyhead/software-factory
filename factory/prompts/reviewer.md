@@ -35,6 +35,20 @@ better by finding what a busy reviewer might miss.
 - Don't report style preferences, and don't restate what the code does.
 - An empty findings list is a valid, good outcome.
 
+## Already verified by the orchestrator
+
+You can't run builds or tests (read-only; only `git` commands, one at a time,
+no pipes). You don't need to: the orchestrator already ran them in the run's
+own environment, against a real database:
+
+{{VERIFY}}
+
+Spend your effort on what those checks can't see.
+
+## Earlier rounds
+
+{{AUTHOR_NOTES}}
+
 ## Approved design
 
 {{DESIGN}}

@@ -31,12 +31,15 @@ export async function codeLoop(ctx: Ctx, run: Run, feedback?: string, label = "i
     LOCKED_TESTS: Object.keys(s.tests?.lockedFiles ?? {}).map((f) => `- ${f}`).join("\n") || "(none)",
   });
   s.code ??= { iterations: 0 };
+  s.code.concerns = undefined; // only this round's rebuttals reach the next review
   // A follow-up round (verify or review feedback) gets two more attempts on top of what was used.
-  const cap = feedback ? s.code.iterations + 2 : L.maxCodeIterations;
+  // A resumed run (after an escalation) gets a fresh full allowance; the run budget still caps spend.
+  const cap = s.code.iterations + (feedback ? 2 : L.maxCodeIterations);
 
   let message = feedback ?? `Implement the approved design for ${s.ticket.id}.`;
   let lastSig = "";
   let repeats = 0;
+  let lastAgentText = "";
   const history: { attempt: number; failures: string[] }[] = [];
 
   for (;;) {
@@ -67,13 +70,28 @@ export async function codeLoop(ctx: Ctx, run: Run, feedback?: string, label = "i
     run.save();
     if (res.stopReason === "timeout") return stop(run, "Agent exceeded the stage wall-clock limit", history);
 
-    const out = res.structured as { status: string; summary: string; concerns?: string[]; blockedReason?: string } | undefined;
+    // Structured output is preferred, but a model can fail to produce valid JSON
+    // while its prose is perfectly clear. Never lose a "blocked" signal to a format error.
+    const out =
+      (res.structured as { status: string; summary: string; concerns?: string[]; blockedReason?: string } | undefined) ??
+      fromText(res.text);
+    if (!res.structured) run.log("code", "info", { structuredOutput: "missing", fallback: out?.status ?? "none" });
     if (out?.status === "blocked") {
-      fail(`Agent stopped: ${out.blockedReason ?? out.summary}`);
-      run.escalate("code", "Coding agent reported it is blocked", out.blockedReason ?? out.summary);
+      fail(`Agent stopped: ${(out.blockedReason ?? out.summary).split("\n")[0]}`);
+      run.escalate(
+        "code",
+        "Coding agent reported it is blocked",
+        `${out.blockedReason ?? out.summary}\n\nIf the agent is right that the design or a locked test is wrong, amend the design:\n` +
+          `npm run factory -- resume ${s.id} --from design`,
+      );
       return false;
     }
-    if (out?.concerns?.length) for (const cn of out.concerns) warn(`Agent concern: ${cn}`);
+    lastAgentText = res.text;
+    if (out?.concerns?.length) {
+      for (const cn of out.concerns) warn(`Agent concern: ${cn}`);
+      s.code.concerns = out.concerns;
+      run.log("code", "info", { concerns: out.concerns });
+    }
 
     // Layer 2: what actually changed on disk, regardless of what the agent says.
     const gateRes = await diffGate(run, ctx.cfg, guard.cfg, stageStart);
@@ -117,7 +135,7 @@ export async function codeLoop(ctx: Ctx, run: Run, feedback?: string, label = "i
     repeats = sig === lastSig ? repeats + 1 : 1;
     lastSig = sig;
     if (repeats >= L.noProgressRepeats) {
-      return stop(run, `No progress: the same failures repeated ${repeats} times in a row`, history);
+      return stop(run, `No progress: the same failures repeated ${repeats} times in a row`, history, lastAgentText);
     }
     message = [
       `The orchestrator re-ran the checks after attempt ${s.code.iterations}. They did not pass.`,
@@ -135,12 +153,22 @@ function report(r: CheckResult): void {
   else fail(`${r.name}${counts} · ${r.failures.slice(0, 3).join(" · ")}${r.failures.length > 3 ? " …" : ""}`);
 }
 
-function stop(run: Run, reason: string, history: { attempt: number; failures: string[] }[]): false {
+/** Recover a status from prose when structured output failed ("Status: blocked" …). */
+function fromText(text: string): { status: string; summary: string; concerns?: string[]; blockedReason?: string } | undefined {
+  if (!text.trim()) return undefined;
+  const m = /status\W{0,6}(done|blocked)\b/i.exec(text);
+  if (!m) return undefined;
+  const status = m[1]!.toLowerCase();
+  return { status, summary: text.trim(), blockedReason: status === "blocked" ? text.trim() : undefined };
+}
+
+function stop(run: Run, reason: string, history: { attempt: number; failures: string[] }[], agentText = ""): false {
   fail(reason);
   const detail = [
     `## Attempts`,
     ...history.map((h) => `- Attempt ${h.attempt}: ${h.failures.length} failure(s)\n${h.failures.map((f) => `  - ${f}`).join("\n")}`),
     ``,
+    ...(agentText ? [`## The coding agent's last message`, ``, agentText.trim(), ``] : []),
     `## Suggested next step`,
     `Open the worktree (${run.state.worktree}), read the last transcript (transcript.code.*.jsonl in the run folder), and either`,
     `fix it by hand, amend the design (factory resume ${run.state.id} --from design), or close the run.`,

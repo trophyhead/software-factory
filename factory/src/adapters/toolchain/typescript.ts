@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { sh, tail } from "../../util/exec.js";
+import { checkEnv } from "../../util/env.js";
 import type { CheckResult, Toolchain } from "./types.js";
 
 interface TsCfg {
@@ -16,12 +17,12 @@ export class TypeScriptToolchain implements Toolchain {
   constructor(private readonly cfg: TsCfg) {}
 
   async install(cwd: string): Promise<CheckResult> {
-    const r = await sh(this.cfg.install, { cwd, timeoutMs: 10 * 60_000 });
+    const r = await sh(this.cfg.install, { cwd, env: checkEnv(), timeoutMs: 10 * 60_000 });
     return result("install", r.code === 0, [], r.stdout + r.stderr, r.durationMs);
   }
 
   async typecheck(cwd: string): Promise<CheckResult> {
-    const r = await sh(this.cfg.typecheck, { cwd, timeoutMs: 5 * 60_000 });
+    const r = await sh(this.cfg.typecheck, { cwd, env: checkEnv(), timeoutMs: 5 * 60_000 });
     const out = r.stdout + r.stderr;
     // "src/x.ts(12,5): error TS2322: ..." → "src/x.ts TS2322" (positions removed so
     // the signature survives unrelated edits that shift line numbers)
@@ -33,6 +34,7 @@ export class TypeScriptToolchain implements Toolchain {
     if (existsSync(reportPath)) rmSync(reportPath);
     const r = await sh(`${this.cfg.unit} -- --reporter=default --reporter=json --outputFile.json="${reportPath}"`, {
       cwd,
+      env: checkEnv(),
       timeoutMs: 10 * 60_000,
     });
     const out = r.stdout + r.stderr;
@@ -57,7 +59,7 @@ export class TypeScriptToolchain implements Toolchain {
   }
 
   async e2e(cwd: string, env: Record<string, string>): Promise<CheckResult> {
-    const r = await sh(this.cfg.e2e, { cwd, env: { ...process.env, ...env, CI: "1" }, timeoutMs: 10 * 60_000 });
+    const r = await sh(this.cfg.e2e, { cwd, env: checkEnv({ ...env, CI: "1" }), timeoutMs: 10 * 60_000 });
     const out = r.stdout + r.stderr;
     const failures = [...out.matchAll(/^\s+\d+\) \[chromium\] › (.+)$/gm)].map((m) => m[1]!.trim());
     const passed = Number(/(\d+) passed/.exec(out)?.[1] ?? 0);
@@ -70,12 +72,20 @@ export class TypeScriptToolchain implements Toolchain {
   }
 
   async migrate(cwd: string, env: Record<string, string>): Promise<CheckResult> {
-    const r = await sh(this.cfg.migrate, { cwd, env: { ...process.env, ...env }, timeoutMs: 2 * 60_000 });
+    const r = await sh(this.cfg.migrate, { cwd, env: checkEnv(env), timeoutMs: 2 * 60_000 });
     return result("migrate", r.code === 0, [], r.stdout + r.stderr, r.durationMs);
   }
 
   isTestFile(path: string): boolean {
     return /\.(test|spec)\.[cm]?[jt]sx?$/.test(path);
+  }
+
+  /**
+   * Compiler errors that mean "the thing under test doesn't exist yet": a
+   * missing export, module, property, parameter or argument the design adds.
+   */
+  isPendingImplementation(failure: string): boolean {
+    return / TS(2305|2307|2339|2353|2554|2345|2551|2724)$/.test(failure);
   }
 }
 

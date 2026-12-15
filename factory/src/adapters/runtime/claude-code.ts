@@ -3,6 +3,7 @@ import { createWriteStream, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { c } from "../../util/term.js";
+import { agentEnv } from "../../util/env.js";
 import type { AgentRequest, AgentResult, AgentRuntime } from "./types.js";
 
 const GUARD = resolve(dirname(fileURLToPath(import.meta.url)), "../../../hooks/guard.mjs");
@@ -19,6 +20,7 @@ const GUARD = resolve(dirname(fileURLToPath(import.meta.url)), "../../../hooks/g
  *   --max-budget-usd              hard spend ceiling per call
  *   --json-schema                 validated structured output for machine-read stages
  *   --resume                      multi-turn design dialogue; code-loop continuity
+ *   --append-system-prompt-file   role prompt (may embed a full diff) without command-line limits
  */
 export class ClaudeCodeRuntime implements AgentRuntime {
   readonly kind = "claude-code";
@@ -41,6 +43,11 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       ),
     );
 
+    // Role prompts can embed a whole diff; pass them as a file, never on the
+    // command line (Windows caps a command line at 32K characters).
+    const systemPath = join(dirname(req.guardConfigPath), `system.${req.role}.md`);
+    writeFileSync(systemPath, req.systemPrompt);
+
     const allowed = [
       ...req.tools.filter((t) => t !== "Bash"),
       ...(req.allowedCommands ?? []).flatMap((cmd) => [`Bash(${cmd})`, `Bash(${cmd} *)`]),
@@ -50,7 +57,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       "--output-format", "stream-json",
       "--verbose",
       "--model", req.model,
-      "--append-system-prompt", req.systemPrompt,
+      "--append-system-prompt-file", systemPath,
       "--tools", req.tools.length ? req.tools.join(",") : "",
       "--settings", settingsPath,
       "--setting-sources", "project",
@@ -66,14 +73,14 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     return new Promise((resolvePromise) => {
       const started = Date.now();
       const transcript = createWriteStream(req.transcriptPath, { flags: "a" });
-      const child = spawn(this.binary, args, { cwd: req.cwd, windowsHide: true, env: { ...process.env, NO_COLOR: "1" } });
+      const child = spawn(this.binary, args, { cwd: req.cwd, windowsHide: true, detached: process.platform !== "win32", env: agentEnv() });
       let buf = "";
       let final: any;
       let stderr = "";
       let timedOut = false;
       const timer = setTimeout(() => {
         timedOut = true;
-        child.kill();
+        killTree(child.pid);
       }, req.timeoutMs);
 
       child.stdout.on("data", (d: Buffer) => {
@@ -129,6 +136,27 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       });
       child.stdin.end(req.prompt);
     });
+  }
+}
+
+/** Re-exported: the allowlist lives in util/env.ts, shared with the toolchain checks. */
+export { agentEnv };
+
+/** On timeout, stop the agent and everything it started (test runners, servers), not just the top process. */
+function killTree(pid: number | undefined): void {
+  if (!pid) return;
+  if (process.platform === "win32") {
+    spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+  } else {
+    try {
+      process.kill(-pid, "SIGKILL"); // process group, when the child leads one
+    } catch {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
   }
 }
 

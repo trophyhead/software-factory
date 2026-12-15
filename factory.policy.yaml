@@ -2,9 +2,10 @@
 #  factory.policy.yaml — the guardrails, as code.
 #
 #  This file is the contract between the organization and its agents.
-#  It changes only through a reviewed pull request (it is itself on the
-#  `denied` list, so no agent can edit it). Paths are relative to the target
-#  project root (factory.config.yaml → target.subdir).
+#  It changes only through a reviewed pull request. No agent can edit it: it
+#  lives outside the target project, and the hook confines every agent to
+#  that project. Paths below are relative to the target project root
+#  (factory.config.yaml → target.subdir).
 #
 #  Enforcement is layered so it does not depend on any one harness:
 #    1. Harness hook   — every tool call is checked before it runs (guard.mjs)
@@ -47,6 +48,9 @@ paths:
 
 commands:
   # Bash commands an agent may run (prefix match). Everything else is denied.
+  # Every path argument gets the same check as the Read tool, so `git show`
+  # can't read what Read refuses. Agents read files with the Read, Grep and
+  # Glob tools, which are path-checked; shell `cat` and `grep` aren't offered.
   allowed:
     - npm test
     - npm run test
@@ -58,9 +62,8 @@ commands:
     - git log
     - git show
     - ls
-    - cat
-    - grep
-  # Belt and braces: substrings that are denied even inside an allowed command.
+  # Substrings denied even inside an allowed command. Chaining, pipes,
+  # redirects, backticks and $( ) are denied by the policy engine itself.
   deniedPatterns:
     - "curl "
     - "wget "
@@ -74,10 +77,6 @@ commands:
     - "psql"
     - "DATABASE_URL"
     - ".env"
-    - "&&"
-    - ";"
-    - "|"
-    - ">"
 
 data:
   # Columns masked when the canonical database is snapshotted for developer use.

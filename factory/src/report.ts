@@ -19,7 +19,7 @@ export function factoryRecord(run: Run): string {
     const tokOut = cs.reduce((a, e: any) => a + (e.tokens?.output ?? 0), 0);
     const secs = cs.reduce((a, e) => a + Number(e.durationMs ?? 0), 0) / 1000;
     const models = [...new Set(cs.map((e) => String(e.model)))].join(", ");
-    return `| ${st} | ${models} | ${cs.length} | ${fmtK(tokIn)} / ${fmtK(tokOut)} | ${secs.toFixed(0)}s | $${cost.toFixed(2)} |`;
+    return `| ${st} | ${models} | ${cs.length} | ${fmtK(tokIn)} / ${fmtK(tokOut)} | ${secs.toFixed(0)}s | ${cost > 0 && cost < 0.01 ? "<$0.01" : `$${cost.toFixed(2)}`} |`;
   }).filter(Boolean);
   const total = calls.reduce((a, e) => a + Number(e.costUsd ?? 0), 0);
 
@@ -37,7 +37,8 @@ export function factoryRecord(run: Run): string {
   }
   lines.push(`| Design dialogue | ${s.design?.turns ?? 0} turn(s) |`);
   lines.push(`| Tests written first | ${Object.keys(s.tests?.lockedFiles ?? {}).map((f) => `\`${f}\``).join(", ") || "-"} · red confirmed: ${s.tests?.redConfirmed ? "yes" : "no"} |`);
-  lines.push(`| Code attempts | ${s.code?.iterations ?? 0} (cap ${loops.length ? "per policy" : "-"}) |`);
+  const revisions = 1 + ev.filter((e: any) => e.type === "info" && (e.reopened || e.restartedFrom)).length;
+  lines.push(`| Code attempts | ${s.code?.iterations ?? 0}${revisions > 1 ? ` in build ${revisions} (${loops.length} across all builds)` : ""} |`);
   lines.push(`| Verification | ${s.verify?.summary ?? "-"} |`);
   if (s.review) {
     const counts = s.review.findings.reduce<Record<string, number>>((m, f) => ((m[f.severity] = (m[f.severity] ?? 0) + 1), m), {});
@@ -46,11 +47,23 @@ export function factoryRecord(run: Run): string {
   lines.push(`| Guardrail events | ${denials.length} tool call(s) blocked by policy |`);
   lines.push(``);
 
+  const escalations = ev.filter((e) => e.type === "escalation");
   if (loops.length) {
-    lines.push(`### Code loop`, ``, `| Attempt | Typecheck | Unit | Failures |`, `|---|---|---|---|`);
-    for (const l of loops as any[]) {
-      lines.push(`| ${l.attempt} | ${l.typecheck ? "✓" : "✗"} | ${l.unit ? "✓" : "✗"} | ${(l.failures ?? []).length ? l.failures.slice(0, 3).map(esc).join("<br>") : "-"} |`);
+    // A design amendment or a test restart begins a new build; label attempts by build.
+    let rev = 1;
+    const rowsLoop: string[] = [];
+    for (const e of ev as any[]) {
+      if (e.type === "info" && (e.reopened || e.restartedFrom)) rev++;
+      if (e.type !== "loop" || e.attempt === undefined) continue;
+      rowsLoop.push(
+        `| ${rev} | ${e.attempt} | ${e.typecheck ? "✓" : "✗"} | ${e.unit ? "✓" : "✗"} | ${(e.failures ?? []).length ? e.failures.slice(0, 3).map(esc).join("<br>") : "-"} |`,
+      );
     }
+    lines.push(`### Code loop`, ``, `| Build | Attempt | Typecheck | Unit | Failures |`, `|---|---|---|---|---|`, ...rowsLoop, ``);
+  }
+  if (escalations.length) {
+    lines.push(`### Escalations`, ``, `| Stage | Reason |`, `|---|---|`);
+    for (const e of escalations as any[]) lines.push(`| ${e.stage} | ${esc(String(e.reason))} |`);
     lines.push(``);
   }
 

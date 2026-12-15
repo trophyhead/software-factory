@@ -1,7 +1,10 @@
 import { readFileSync, existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+import { mergePolicy, type Baseline } from "./policy-merge.js";
 
 export interface FactoryConfig {
   root: string; // absolute path of the factory checkout
@@ -70,8 +73,32 @@ export function loadConfig(root = findFactoryRoot()): FactoryConfig {
   return { ...raw, root, workspace: { worktrees } };
 }
 
+/** The org baseline ships with the engine, not with any project. */
+export const BASELINE_PATH = resolve(dirname(fileURLToPath(import.meta.url)), "..", "baseline.policy.yaml");
+
+export interface PolicyReport {
+  policy: Policy;
+  adjustments: string[];
+  sources: { baseline: string; project: string };
+}
+
+/**
+ * The effective policy: the project's factory.policy.yaml merged onto the
+ * org baseline, strictest rule winning. Both files are required: an engine
+ * without its baseline refuses to run rather than run unconstrained.
+ */
+export function loadPolicyReport(root: string): PolicyReport {
+  const projectPath = join(root, "factory.policy.yaml");
+  if (!existsSync(BASELINE_PATH)) throw new Error(`Org baseline policy missing (${BASELINE_PATH}). Refusing to run without it.`);
+  const baselineText = readFileSync(BASELINE_PATH, "utf8");
+  const projectText = readFileSync(projectPath, "utf8");
+  const { policy, adjustments } = mergePolicy(parse(baselineText) as Baseline, parse(projectText) as Policy);
+  const sha = (t: string) => createHash("sha256").update(t).digest("hex").slice(0, 12);
+  return { policy, adjustments, sources: { baseline: sha(baselineText), project: sha(projectText) } };
+}
+
 export function loadPolicy(root: string): Policy {
-  return parse(readFileSync(join(root, "factory.policy.yaml"), "utf8")) as Policy;
+  return loadPolicyReport(root).policy;
 }
 
 /** Absolute project root of the target inside the main checkout. */

@@ -17,6 +17,13 @@ Because of that lock, your tests are the contract. Write them so that:
   private internals, so a reasonable implementation can satisfy them.
 - **They cannot pass vacuously.** No assertions inside loops that may run zero
   times, no `expect(true)`, no snapshot of whatever the code currently returns.
+- **They compile** under the project's strict TypeScript settings (read
+  `tsconfig.json`; for example `noUncheckedIndexedAccess` means
+  `mock.calls[0]` and `arr[3]` may be undefined, so guard them or use `!`).
+  The only acceptable type errors are references to functions, exports,
+  fields or parameters that the design says will be added. Run
+  `npm run typecheck` to check. Once your tests are locked, nobody can fix a
+  compile error in them.
 - They follow the conventions in AGENTS.md and the existing tests (look at
   them first).
 

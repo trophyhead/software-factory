@@ -5,7 +5,7 @@ import { reviewSchema } from "../schemas.js";
 import { diffGate, writeGuardConfig } from "../policy.js";
 import { diff, head } from "../git.js";
 import { renderDesign } from "./design.js";
-import { banner, c, info, ok, warn } from "../util/term.js";
+import { banner, c, info, ok } from "../util/term.js";
 
 /**
  * Stage 6: independent review. A different model call, fresh context, no
@@ -13,14 +13,23 @@ import { banner, c, info, ok, warn } from "../util/term.js";
  * diff and can read the whole codebase. Findings are severity- and
  * confidence-rated; only high-confidence blockers/majors go back for a fix.
  */
-export async function review(ctx: Ctx, run: Run): Promise<{ blocking: ReviewFinding[]; all: ReviewFinding[] }> {
+export async function review(ctx: Ctx, run: Run): Promise<{ blocking: ReviewFinding[]; all: ReviewFinding[]; escalated?: boolean }> {
   const s = run.state;
   banner("review", "fresh-context reviewer · read-only");
   run.log("review", "stage_start", {});
   const guard = writeGuardConfig(run, ctx.policy, "review");
   const before = await head(s.worktree);
   const d = await diff(s.worktree, s.baseCommit);
-  const system = prompt(ctx, "reviewer", { DESIGN: renderDesign(s.ticket.id, s.design!.doc!), DIFF: d });
+  const system = prompt(ctx, "reviewer", {
+    DESIGN: renderDesign(s.ticket.id, s.design!.doc!),
+    DIFF: d,
+    VERIFY: s.verify ? `${s.verify.summary} (typecheck, full unit suite, Playwright browser suite)` : "(not run)",
+    AUTHOR_NOTES: s.review?.blocking && s.code?.concerns?.length
+      ? `This is a re-review. You raised blocking findings last time. The coding agent disputed some instead of changing the code:\n\n${s.code.concerns.map((x) => `- ${x}`).join("\n")}\n\nJudge each rebuttal on the evidence. Drop a finding only if the rebuttal is right.`
+      : s.review?.blocking
+        ? "This is a re-review after a fix round. Check that each earlier blocking finding is actually resolved."
+        : "(first review)",
+  });
 
   let res;
   try {
@@ -35,15 +44,25 @@ export async function review(ctx: Ctx, run: Run): Promise<{ blocking: ReviewFind
       effort: "high",
     });
   } catch (e) {
+    // Fail closed: a change the reviewer never saw does not go to a PR as if it had been reviewed.
     if (e instanceof BudgetExceeded) {
-      warn(`Review skipped: ${e.message} The human reviewer is told in the PR.`);
-      return { blocking: [], all: [] };
+      run.escalate("review", "Independent review could not run within budget", `${e.message}\n\nRaise the review budget through a policy PR, or resume to retry: factory resume ${s.id}`);
+      return { blocking: [], all: [], escalated: true };
     }
     throw e;
   }
   await diffGate(run, ctx.cfg, guard.cfg, before); // a read-only stage must leave no trace
 
-  const out = (res.structured ?? { verdict: "approve", summary: "(no structured output)", findings: [] }) as {
+  if (!res.structured) {
+    // Fail closed again: no machine-readable verdict is not the same as "approve".
+    run.escalate(
+      "review",
+      "The reviewer returned no verdict",
+      `The review agent ended without a structured verdict${res.error ? ` (${res.error})` : ""}. Its last message:\n\n${res.text || "(none)"}\n\nResume to retry: factory resume ${s.id}`,
+    );
+    return { blocking: [], all: [], escalated: true };
+  }
+  const out = res.structured as {
     verdict: string;
     summary: string;
     findings: ReviewFinding[];
@@ -51,7 +70,7 @@ export async function review(ctx: Ctx, run: Run): Promise<{ blocking: ReviewFind
   const all = out.findings ?? [];
   const blocking = all.filter((f) => (f.severity === "blocker" || f.severity === "major") && f.confidence === "high");
   const prior = s.review;
-  s.review = { verdict: out.verdict, findings: all, fixRounds: prior?.fixRounds ?? 0 };
+  s.review = { verdict: out.verdict, findings: all, fixRounds: prior?.fixRounds ?? 0, reviewedCommit: await head(s.worktree), blocking: blocking.length };
   run.save();
   writeFileSync(run.path("review.json"), JSON.stringify(out, null, 2));
 

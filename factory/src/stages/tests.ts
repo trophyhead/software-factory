@@ -26,7 +26,7 @@ export async function writeTests(ctx: Ctx, run: Run): Promise<boolean> {
 
   let ask = `Write the failing tests for ticket ${s.ticket.id} now.`;
   let sessionId: string | undefined;
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     let res;
     try {
       res = await callAgent(ctx, run, "tests", {
@@ -66,6 +66,25 @@ export async function writeTests(ctx: Ctx, run: Run): Promise<boolean> {
     if (oldFailures.length) {
       warn(`Pre-existing tests now fail: ${oldFailures.join("; ")}`);
     }
+
+    // Red for the RIGHT reason: once locked, the coder can't fix a test that doesn't
+    // compile. Errors that only say "this doesn't exist yet" (the design's new
+    // exports/fields) are expected; anything else in a test file is the test's fault.
+    const tc = await ctx.toolchain.typecheck(s.projectRoot);
+    const testCompileErrors = tc.failures.filter(
+      (f) => testFiles.some((t) => f.startsWith(t + " ")) && !ctx.toolchain.isPendingImplementation(f),
+    );
+    run.log("tests", "check", { name: "tests-compile", ok: testCompileErrors.length === 0, errors: testCompileErrors });
+    if (testCompileErrors.length) {
+      warn(`New tests have compile errors unrelated to the pending implementation: ${testCompileErrors.join("; ")}`);
+      if (attempt === MAX_ATTEMPTS) break;
+      ask =
+        "Your tests have type errors that no implementation could fix, and once locked nobody can fix them. " +
+        "The project compiles with strict settings (including noUncheckedIndexedAccess). Fix these, then run `npm run typecheck`:\n" +
+        tc.output;
+      continue;
+    }
+
     const onlyE2E = unitTestFiles.length === 0;
     if (newFailures.length || onlyE2E) {
       if (onlyE2E) warn("All new tests are browser tests; red is confirmed in the verify stage instead.");
@@ -85,8 +104,10 @@ export async function writeTests(ctx: Ctx, run: Run): Promise<boolean> {
       "Your tests pass against the current, unchanged implementation, so they cannot detect the change the design asks for. " +
       "Rewrite them so each acceptance criterion fails today for the right reason.";
   }
-  return escalate(run, "Could not produce tests that fail before the change (the criteria may already be met, or be untestable as written).");
+  return escalate(run, "Could not produce tests that compile and fail before the change (the criteria may already be met, or be untestable as written).");
 }
+
+const MAX_ATTEMPTS = 3;
 
 function escalate(run: Run, reason: string): false {
   fail(reason);

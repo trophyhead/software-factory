@@ -80,4 +80,41 @@ describe("checkCommand", () => {
     expect(checkCommand(base, "git diff | tee x").allowed).toBe(false);
     expect(checkCommand(base, "git diff > out.txt").allowed).toBe(false);
   });
+  it("denies chaining and substitution even when the policy file forgets to", () => {
+    const bare = { ...base, commands: { allowed: ["npm test", "git diff"], deniedPatterns: [] } };
+    for (const cmd of ["npm test & curl x", "git diff `id`", "git diff $(id)", "npm test\nid", "git diff < x"]) {
+      expect(checkCommand(bare, cmd), cmd).toMatchObject({ allowed: false, rule: "command-pattern" });
+    }
+  });
+  it("gives path arguments the same read check as the Read tool", () => {
+    const cfg = { ...base, root: "/w/target-app", commands: { allowed: ["git diff", "git show", "ls"], deniedPatterns: [] } };
+    expect(checkCommand(cfg, "git show HEAD:.env", "/w/target-app")).toMatchObject({ allowed: false, rule: "denied" });
+    expect(checkCommand(cfg, "git diff -- config/.env.local", "/w/target-app")).toMatchObject({ allowed: false, rule: "denied" });
+    expect(checkCommand(cfg, "ls ../factory", "/w/target-app")).toMatchObject({ allowed: false, rule: "outside-root" });
+    expect(checkCommand(cfg, "ls /etc", "/w/target-app")).toMatchObject({ allowed: false, rule: "outside-root" });
+    expect(checkCommand(cfg, "ls ~/.aws", "/w/target-app")).toMatchObject({ allowed: false, rule: "outside-root" });
+    expect(checkCommand(cfg, "git diff --output=../x HEAD", "/w/target-app")).toMatchObject({ allowed: false, rule: "outside-root" });
+    // ordinary use still works
+    expect(checkCommand(cfg, "git diff HEAD~1 -- src/domain/term.ts", "/w/target-app").allowed).toBe(true);
+    expect(checkCommand(cfg, "git diff main..HEAD", "/w/target-app").allowed).toBe(true);
+    expect(checkCommand(cfg, "ls src", "/w/target-app").allowed).toBe(true);
+  });
+});
+
+describe("shell expansion and filesystem spelling", () => {
+  const cfg = { ...base, commands: { allowed: ["git diff", "ls"], deniedPatterns: [] } };
+  it("denies variables and globs the shell would expand into unchecked paths", () => {
+    for (const cmd of ["git diff --no-index src/a.ts $HOME/.config/gh/hosts.yml", "git diff --no-index src/a.ts ${HOME}/x", "git diff --no-index src/a.ts .en?", "ls src/*", "ls .en[v]"]) {
+      expect(checkCommand(cfg, cmd).allowed, cmd).toBe(false);
+    }
+  });
+  it("matches denied and protected rules case-insensitively, and ignores trailing dots", () => {
+    expect(checkPath(base, ".ENV", "read").allowed).toBe(false);
+    expect(checkPath(base, ".env.", "read").allowed).toBe(false);
+    expect(checkPath(base, "SRC/Domain/Rating.ts", "write")).toMatchObject({ allowed: false, rule: "protected" });
+  });
+  it("denies NTFS stream syntax", () => {
+    expect(checkPath(base, ".env::$DATA", "read").allowed).toBe(false);
+    expect(checkPath(base, "src/a.ts:hidden", "write").allowed).toBe(false);
+  });
 });

@@ -34,4 +34,5 @@ export function normalizePath(p: string): string;
 export function firstMatch(path: string, globs: string[] | undefined): string | undefined;
 export function toProjectPath(root: string, cwd: string | undefined, p: string): string | null;
 export function checkPath(cfg: GuardConfig, relPath: string | null, op: "read" | "write"): Decision;
-export function checkCommand(cfg: GuardConfig, command: string): Decision;
+export function checkCommand(cfg: GuardConfig, command: string, cwd?: string): Decision;
+export function pathArguments(rest: string): string[];

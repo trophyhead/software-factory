@@ -7,7 +7,8 @@ import { verify } from "./stages/verify.js";
 import { review, findingsAsFeedback } from "./stages/review.js";
 import { openPr } from "./stages/pr.js";
 import { Asker } from "./util/ask.js";
-import { c, usd } from "./util/term.js";
+import { head } from "./git.js";
+import { c, usd, warn } from "./util/term.js";
 
 /**
  * The state machine. Each stage persists its result, so `factory resume <run>`
@@ -21,22 +22,22 @@ export async function advance(ctx: Ctx, run: Run, opts: { until?: string } = {})
   const s = run.state;
   try {
     for (;;) {
-      if (opts.until && s.status === opts.until) return finish(run);
+      if (opts.until && s.status === opts.until) return finish(ctx, run);
       switch (s.status) {
         case "design":
         case "awaiting-approval":
-          if (!(await design(ctx, run, asker))) return finish(run);
+          if (!(await design(ctx, run, asker))) return finish(ctx, run);
           break;
         case "tests":
-          if (!(await writeTests(ctx, run))) return finish(run);
+          if (!(await writeTests(ctx, run))) return finish(ctx, run);
           break;
         case "code":
-          if (!(await codeLoop(ctx, run))) return finish(run);
+          if (!(await codeLoop(ctx, run))) return finish(ctx, run);
           break;
         case "verify": {
           const v = await verify(ctx, run);
           if (v.ok) {
-            run.setStatus(s.review ? "pr" : "review");
+            run.setStatus(nextAfterVerify(s.review, await head(s.worktree)));
             break;
           }
           // Verification failed in the full environment: one bounded round back to the coder.
@@ -47,25 +48,34 @@ export async function advance(ctx: Ctx, run: Run, opts: { until?: string } = {})
             `Full verification (including browser tests against a real database) failed after your change:\n\n${v.failures.map((f) => `- ${f}`).join("\n")}\n\nOutput:\n${v.output}`,
             "fix verification failures",
           );
-          if (!fixed) return finish(run);
+          if (!fixed) return finish(ctx, run);
           const again = await verify(ctx, run);
           if (!again.ok) {
             run.escalate("verify", "Verification still failing after a fix round", again.failures.join("\n"));
-            return finish(run);
+            return finish(ctx, run);
           }
-          run.setStatus(s.review ? "pr" : "review");
+          run.setStatus(nextAfterVerify(s.review, await head(s.worktree)));
           break;
         }
         case "review": {
           const r = await review(ctx, run);
+          if (r.escalated) return finish(ctx, run);
           const rounds = s.review?.fixRounds ?? 0;
           if (r.blocking.length && rounds < ctx.policy.loop.maxReviewFixRounds) {
             s.review!.fixRounds = rounds + 1;
             run.save();
             const fixed = await codeLoop(ctx, run, findingsAsFeedback(r.blocking), "address review findings");
-            if (!fixed) return finish(run);
-            // codeLoop leaves us at "verify"; verify then goes straight to PR (s.review is set).
+            if (!fixed) return finish(ctx, run);
+            // codeLoop leaves us at "verify"; the fixed code then goes back to the reviewer.
             break;
+          }
+          if (r.blocking.length) {
+            run.escalate(
+              "review",
+              `Blocking review findings remain after ${rounds} fix round(s)`,
+              findingsAsFeedback(r.blocking),
+            );
+            return finish(ctx, run);
           }
           run.setStatus("pr");
           break;
@@ -75,7 +85,7 @@ export async function advance(ctx: Ctx, run: Run, opts: { until?: string } = {})
           break;
         case "done":
         case "escalated":
-          return finish(run);
+          return finish(ctx, run);
         default:
           throw new Error(`Cannot advance from status "${s.status}"`);
       }
@@ -86,8 +96,9 @@ export async function advance(ctx: Ctx, run: Run, opts: { until?: string } = {})
   }
 }
 
-function finish(run: Run): void {
+async function finish(ctx: Ctx, run: Run): Promise<void> {
   const s = run.state;
+  if (s.status === "escalated" && s.escalation && !s.escalation.notified) await notifyEscalation(ctx, run);
   console.log("");
   if (s.status === "done") {
     console.log(c.green(c.bold(`✔ Run ${s.id} complete`)) + c.gray(` · ${usd(run.costUsd())} API-equivalent · awaiting human review`));
@@ -96,5 +107,47 @@ function finish(run: Run): void {
     console.log(c.gray(`  Details: ${run.path("ESCALATION.md")} · spent ${usd(run.costUsd())}`));
   } else {
     console.log(c.gray(`Run ${s.id} paused at "${s.status}". Continue with: npm run factory -- resume ${s.id}`));
+  }
+}
+
+/**
+ * Only code whose latest review was clean goes to a PR. Anything else goes back
+ * to the reviewer: unreviewed code, code changed since the review, and code
+ * the coder left unchanged because it disputed a blocking finding. Blockers
+ * that survive the fix rounds escalate.
+ */
+export function nextAfterVerify(review: { reviewedCommit?: string; blocking?: number } | undefined, headCommit: string): "review" | "pr" {
+  return review?.reviewedCommit === headCommit && review.blocking === 0 ? "pr" : "review";
+}
+
+/**
+ * A stopped run is posted to the ticket, so the people watching the board see
+ * it without opening a terminal. A tracker outage never fails the run: the
+ * escalation is already in ESCALATION.md and the ledger.
+ */
+export async function notifyEscalation(ctx: Ctx, run: Run): Promise<void> {
+  const s = run.state;
+  if (s.status !== "escalated" || !s.escalation || s.escalation.notified) return;
+  const e = s.escalation!;
+  const detail = e.detail.length > 6000 ? e.detail.slice(0, 6000) + "\n…(truncated; full text in ESCALATION.md)" : e.detail;
+  const note = [
+    `**software-factory · run stopped, needs a human**`,
+    ``,
+    `**Stage:** ${e.stage} · **Why:** ${e.reason}`,
+    ``,
+    detail,
+    ``,
+    e.stage === "design"
+      ? `**Next step** (${s.developer}): get the approvals or answers above, then reopen the design with \`factory resume ${s.id} --from design\` and answer with \`factory reply ${s.id} "..."\`. Nothing has been built.`
+      : `**Next step** (${s.developer}): read \`ESCALATION.md\` for run \`${s.id}\`, then \`factory resume ${s.id}\`, \`resume --from design\` if the design needs to change, or take over the branch \`${s.branch}\` by hand.`,
+    `**Spent so far:** ${usd(run.costUsd())} (API list-price equivalent)`,
+  ].join("\n");
+  try {
+    await ctx.tracker.comment(s.ticket.id, note);
+    e.notified = true;
+    run.save();
+    run.log(e.stage, "tracker", { action: "comment", kind: "escalation" });
+  } catch (err) {
+    warn(`Could not post the escalation to ${s.ticket.id}: ${(err as Error).message}`);
   }
 }

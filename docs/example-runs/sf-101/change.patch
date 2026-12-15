@@ -1,0 +1,452 @@
+diff --git a/target-app/e2e/quote.spec.ts b/target-app/e2e/quote.spec.ts
+index bdc1cdb..be68292 100644
+--- a/target-app/e2e/quote.spec.ts
++++ b/target-app/e2e/quote.spec.ts
+@@ -9,3 +9,41 @@ test("open a submission and get a quote", async ({ page }) => {
+   await expect(total).toBeVisible();
+   await expect(total).toHaveText(/\$[\d,]+\.\d{2}/);
+ });
++
++test("AC10: ticking TRIA adds the endorsement row and updates the total", async ({ page }) => {
++  await page.goto("/");
++  await page.getByTestId("submission-row-1").click();
++  await page.getByTestId("tria-checkbox").check();
++  await page.getByTestId("quote-button").click();
++  const result = page.getByTestId("quote-result");
++  await expect(result).toBeVisible();
++  const row = result.getByRole("row", { name: /TRIA terrorism endorsement/ });
++  await expect(row).toHaveCount(1);
++  await expect(row).toContainText("$570.00");
++  await expect(page.getByTestId("quote-total")).toHaveText("$19,912.48");
++});
++
++test("AC11: unticked TRIA leaves the quote unchanged", async ({ page }) => {
++  await page.goto("/");
++  await page.getByTestId("submission-row-1").click();
++  await page.getByTestId("quote-button").click();
++  const result = page.getByTestId("quote-result");
++  await expect(result).toBeVisible();
++  await expect(page.getByTestId("quote-total")).toHaveText("$19,332.50");
++  await expect(result.getByRole("row", { name: /TRIA terrorism endorsement/ })).toHaveCount(0);
++});
++
++test("AC12: TRIA option is hidden for excess casualty and reset on switching", async ({ page }) => {
++  await page.goto("/");
++  await page.getByTestId("submission-row-1").click();
++  await expect(page.getByTestId("tria-option")).toBeVisible();
++  await page.getByTestId("tria-checkbox").check();
++  await expect(page.getByTestId("tria-checkbox")).toBeChecked();
++
++  await page.getByTestId("submission-row-8").click();
++  await expect(page.getByTestId("tria-option")).toBeHidden();
++
++  await page.getByTestId("submission-row-1").click();
++  await expect(page.getByTestId("tria-option")).toBeVisible();
++  await expect(page.getByTestId("tria-checkbox")).not.toBeChecked();
++});
+diff --git a/target-app/public/app.js b/target-app/public/app.js
+index 724b4b9..1057c7c 100644
+--- a/target-app/public/app.js
++++ b/target-app/public/app.js
+@@ -66,12 +66,18 @@ function showDetail(s, row) {
+     dd.textContent = v;
+     dl.append(dt, dd);
+   }
++  $("tria-option").hidden = s.line_of_business === "excess_casualty";
++  $("tria-checkbox").checked = false;
+   $("quote-result").hidden = true;
+   $("detail-panel").hidden = false;
+ }
+ 
+ $("quote-button").addEventListener("click", async () => {
+-  const quote = await api(`/api/submissions/${selectedId}/quote`, { method: "POST" });
++  const options = { method: "POST" };
++  if ($("tria-checkbox").checked && !$("tria-option").hidden) {
++    options.body = JSON.stringify({ triaTerrorism: true });
++  }
++  const quote = await api(`/api/submissions/${selectedId}/quote`, options);
+   const table = $("quote-lines");
+   table.replaceChildren();
+   for (const line of quote.breakdown) {
+diff --git a/target-app/public/index.html b/target-app/public/index.html
+index 9f58ce2..ee5c84b 100644
+--- a/target-app/public/index.html
++++ b/target-app/public/index.html
+@@ -27,6 +27,9 @@
+       <section class="card" id="detail-panel" hidden>
+         <h2>Submission detail</h2>
+         <dl id="detail"></dl>
++        <div id="tria-option" data-testid="tria-option">
++          <label class="checkbox"><input type="checkbox" id="tria-checkbox" data-testid="tria-checkbox" /> Add TRIA terrorism coverage</label>
++        </div>
+         <button type="button" data-testid="quote-button" id="quote-button">Get quote</button>
+         <div id="quote-result" data-testid="quote-result" hidden>
+           <table id="quote-lines"></table>
+diff --git a/target-app/public/styles.css b/target-app/public/styles.css
+index 83d3612..972c116 100644
+--- a/target-app/public/styles.css
++++ b/target-app/public/styles.css
+@@ -19,6 +19,7 @@ button { background: var(--brand); color: #fff; border: 0; border-radius: 4px; p
+ button:hover { filter: brightness(1.1); }
+ form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: .75rem; align-items: end; }
+ label { display: grid; gap: .2rem; color: var(--muted); font-size: .85rem; }
++label.checkbox { display: flex; align-items: center; gap: .5rem; margin-bottom: .75rem; }
+ input, select { font: inherit; padding: .4rem; border: 1px solid var(--line); border-radius: 4px; color: var(--ink); }
+ .total { font-size: 1.1rem; }
+ .error { color: #b00020; }
+diff --git a/target-app/src/app.ts b/target-app/src/app.ts
+index dfce0a1..96b8c7e 100644
+--- a/target-app/src/app.ts
++++ b/target-app/src/app.ts
+@@ -1,7 +1,7 @@
+ import express from "express";
+ import type { NextFunction, Request, Response } from "express";
+ import { fileURLToPath } from "node:url";
+-import { LINES_OF_BUSINESS, computePremium } from "./domain/rating.js";
++import { LINES_OF_BUSINESS, computePremium, isTriaAvailable } from "./domain/rating.js";
+ import type { LineOfBusiness } from "./domain/rating.js";
+ import { computeExpirationDate, isValidDate } from "./domain/term.js";
+ import {
+@@ -83,8 +83,17 @@ export function createApp(): express.Express {
+   app.post("/api/submissions/:id/quote", async (req, res) => {
+     const id = parseId(req.params.id);
+     if (id === null) return void res.status(400).json({ error: "invalid id" });
++    const tria = (req.body as Record<string, unknown> | undefined)?.triaTerrorism;
++    if (tria !== undefined && typeof tria !== "boolean") {
++      return void res.status(400).json({ errors: ["triaTerrorism must be a boolean"] });
++    }
+     const submission = await getSubmission(id);
+     if (!submission) return void res.status(404).json({ error: "submission not found" });
++    if (tria === true && !isTriaAvailable(submission.line_of_business)) {
++      return void res
++        .status(400)
++        .json({ error: `TRIA endorsement is not available for ${submission.line_of_business}` });
++    }
+     const factor = await getRatingFactor(submission.line_of_business);
+     if (!factor) return void res.status(404).json({ error: "rating factor not found" });
+ 
+@@ -94,6 +103,7 @@ export function createApp(): express.Express {
+         limitAmount: submission.limit_amount,
+         deductible: submission.deductible,
+         state: submission.state,
++        triaTerrorism: tria === true,
+       },
+       factor,
+     );
+diff --git a/target-app/src/domain/rating.ts b/target-app/src/domain/rating.ts
+index 4a931ce..53c2106 100644
+--- a/target-app/src/domain/rating.ts
++++ b/target-app/src/domain/rating.ts
+@@ -18,8 +18,13 @@ export interface RatingInput {
+   limitAmount: number;
+   deductible: number;
+   state: string;
++  triaTerrorism?: boolean;
+ }
+ 
++// TRIA terrorism endorsement. Actuarial sign-off: ACT-2026-114.
++export const TRIA_RATE = 0.03;
++export const TRIA_MIN_PREMIUM = 250;
++
+ export interface RatingFactor {
+   baseRate: number; // rate per $1 of limit
+   minPremium: number;
+@@ -29,6 +34,7 @@ export interface PremiumResult {
+   basePremium: number;
+   deductibleCredit: number;
+   statePremiumTax: number;
++  triaPremium: number;
+   total: number;
+   lines: Array<{ label: string; amount: number }>;
+ }
+@@ -52,18 +58,32 @@ export function statePremiumTaxRate(state: string): number {
+   }
+ }
+ 
++export function isTriaAvailable(line: LineOfBusiness): boolean {
++  return line !== "excess_casualty";
++}
++
++export function triaPremium(subtotal: number): number {
++  return Math.max(roundCents(subtotal * TRIA_RATE), TRIA_MIN_PREMIUM);
++}
++
+ export function computePremium(input: RatingInput, factor: RatingFactor): PremiumResult {
++  const triaSelected = input.triaTerrorism === true;
++  if (triaSelected && !isTriaAvailable(input.lineOfBusiness)) {
++    throw new Error(`TRIA endorsement is not available for ${input.lineOfBusiness}`);
++  }
+   const basePremium = roundCents(input.limitAmount * factor.baseRate);
+   const deductibleCredit = roundCents(basePremium * deductibleCreditRate(input.deductible));
+   const subtotal = Math.max(roundCents(basePremium - deductibleCredit), factor.minPremium);
+-  const statePremiumTax = roundCents(subtotal * statePremiumTaxRate(input.state));
+-  const total = roundCents(subtotal + statePremiumTax);
++  const tria = triaSelected ? triaPremium(subtotal) : 0;
++  const statePremiumTax = roundCents((subtotal + tria) * statePremiumTaxRate(input.state));
++  const total = roundCents(subtotal + tria + statePremiumTax);
+ 
+   const lines = [
+     { label: "Base premium", amount: basePremium },
+     { label: "Deductible credit", amount: -deductibleCredit },
+     { label: "Premium after minimum", amount: subtotal },
+-    { label: `State premium tax (${input.state.toUpperCase()})`, amount: statePremiumTax },
+   ];
+-  return { basePremium, deductibleCredit, statePremiumTax, total, lines };
++  if (triaSelected) lines.push({ label: "TRIA terrorism endorsement", amount: tria });
++  lines.push({ label: `State premium tax (${input.state.toUpperCase()})`, amount: statePremiumTax });
++  return { basePremium, deductibleCredit, statePremiumTax, triaPremium: tria, total, lines };
+ }
+diff --git a/target-app/tests/unit/quote-api.test.ts b/target-app/tests/unit/quote-api.test.ts
+new file mode 100644
+index 0000000..a508c2a
+--- /dev/null
++++ b/target-app/tests/unit/quote-api.test.ts
+@@ -0,0 +1,141 @@
++import type { AddressInfo } from "node:net";
++import type { Server } from "node:http";
++import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
++
++vi.mock("../../src/db/repositories.js", () => ({
++  getSubmission: vi.fn(),
++  getRatingFactor: vi.fn(),
++  insertQuote: vi.fn(),
++  listSubmissions: vi.fn(),
++  createSubmission: vi.fn(),
++  insuredExists: vi.fn(),
++}));
++
++import { createApp } from "../../src/app.js";
++import { computePremium } from "../../src/domain/rating.js";
++import { getRatingFactor, getSubmission, insertQuote } from "../../src/db/repositories.js";
++
++const marineFactor = { baseRate: 0.004, minPremium: 1500 };
++
++const marineSubmission = {
++  id: 1,
++  insured_id: 1,
++  company_name: "Test Co",
++  state: "FL",
++  line_of_business: "marine_cargo" as const,
++  effective_date: "2026-01-01",
++  expiration_date: "2027-01-01",
++  limit_amount: 5_000_000,
++  deductible: 50_000,
++  status: "received",
++};
++
++const excessSubmission = {
++  ...marineSubmission,
++  id: 8,
++  line_of_business: "excess_casualty" as const,
++};
++
++let server: Server;
++let baseUrl: string;
++
++beforeAll(async () => {
++  server = createApp().listen(0);
++  await new Promise<void>((resolve) => server.once("listening", () => resolve()));
++  baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
++});
++
++afterAll(async () => {
++  await new Promise<void>((resolve) => server.close(() => resolve()));
++});
++
++beforeEach(() => {
++  vi.mocked(getSubmission).mockReset();
++  vi.mocked(getRatingFactor).mockReset();
++  vi.mocked(insertQuote).mockReset();
++  vi.mocked(getSubmission).mockImplementation(async (id: number) =>
++    id === 1 ? marineSubmission : id === 8 ? excessSubmission : null,
++  );
++  vi.mocked(getRatingFactor).mockResolvedValue(marineFactor);
++  vi.mocked(insertQuote).mockImplementation(
++    async (submissionId, basePremium, _limitFactor, totalPremium, breakdown) => ({
++      id: 99,
++      submission_id: submissionId,
++      base_premium: basePremium,
++      total_premium: totalPremium,
++      breakdown,
++      created_at: "2026-01-01",
++    }),
++  );
++});
++
++async function postQuote(id: number, body?: unknown): Promise<Response> {
++  return fetch(`${baseUrl}/api/submissions/${id}/quote`, {
++    method: "POST",
++    headers: { "Content-Type": "application/json" },
++    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
++  });
++}
++
++describe("POST /api/submissions/:id/quote with TRIA", () => {
++  it("AC7: no body or triaTerrorism false yields the unchanged 4-line quote", async () => {
++    const expected = computePremium(
++      {
++        lineOfBusiness: "marine_cargo",
++        limitAmount: 5_000_000,
++        deductible: 50_000,
++        state: "FL",
++      },
++      marineFactor,
++    );
++    for (const body of [undefined, { triaTerrorism: false }]) {
++      vi.mocked(insertQuote).mockClear();
++      const res = await postQuote(1, body);
++      expect(res.status).toBe(201);
++      expect(vi.mocked(insertQuote)).toHaveBeenCalledTimes(1);
++      const args = vi.mocked(insertQuote).mock.calls[0]!;
++      expect(args[3]).toBe(expected.total);
++      expect(args[3]).toBe(19_332.5);
++      expect(args[4]).toHaveLength(4);
++    }
++  });
++
++  it("AC7: triaTerrorism true adds the endorsement line and total", async () => {
++    const res = await postQuote(1, { triaTerrorism: true });
++    expect(res.status).toBe(201);
++    expect(vi.mocked(insertQuote)).toHaveBeenCalledTimes(1);
++    const args = vi.mocked(insertQuote).mock.calls[0]!;
++    expect(args[3]).toBe(19_912.48);
++    expect(args[4]).toContainEqual({ label: "TRIA terrorism endorsement", amount: 570 });
++  });
++
++  it("AC8: TRIA on excess_casualty is rejected with 400 and no quote is stored", async () => {
++    const res = await postQuote(8, { triaTerrorism: true });
++    expect(res.status).toBe(400);
++    expect(await res.json()).toEqual({
++      error: "TRIA endorsement is not available for excess_casualty",
++    });
++    expect(vi.mocked(insertQuote)).not.toHaveBeenCalled();
++  });
++
++  it("AC8: triaTerrorism false on excess_casualty still returns 201", async () => {
++    const res = await postQuote(8, { triaTerrorism: false });
++    expect(res.status).toBe(201);
++    expect(vi.mocked(insertQuote)).toHaveBeenCalledTimes(1);
++  });
++
++  it("AC9: non-boolean triaTerrorism returns 400 with errors[] and stores nothing", async () => {
++    for (const value of ["yes", 1, null, {}]) {
++      const res = await postQuote(1, { triaTerrorism: value });
++      expect(res.status).toBe(400);
++      expect(await res.json()).toEqual({ errors: ["triaTerrorism must be a boolean"] });
++    }
++    expect(vi.mocked(insertQuote)).not.toHaveBeenCalled();
++  });
++
++  it("AC9: nonexistent submission with triaTerrorism true still returns 404", async () => {
++    const res = await postQuote(404, { triaTerrorism: true });
++    expect(res.status).toBe(404);
++    expect(vi.mocked(insertQuote)).not.toHaveBeenCalled();
++  });
++});
+diff --git a/target-app/tests/unit/rating.test.ts b/target-app/tests/unit/rating.test.ts
+index d137884..f8a12d2 100644
+--- a/target-app/tests/unit/rating.test.ts
++++ b/target-app/tests/unit/rating.test.ts
+@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
+ import {
+   computePremium,
+   deductibleCreditRate,
++  isTriaAvailable,
+   statePremiumTaxRate,
++  triaPremium,
+ } from "../../src/domain/rating.js";
+ 
+ const cyberFactor = { baseRate: 0.0085, minPremium: 2500 };
+@@ -48,3 +50,92 @@ describe("computePremium", () => {
+     expect(result.total).toBe(2_550);
+   });
+ });
++
++const cyberFL = {
++  lineOfBusiness: "cyber" as const,
++  limitAmount: 2_000_000,
++  deductible: 100_000,
++  state: "FL",
++};
++
++describe("TRIA endorsement", () => {
++  it("AC1: output is unchanged when triaTerrorism is omitted or false", () => {
++    for (const input of [cyberFL, { ...cyberFL, triaTerrorism: false }]) {
++      const result = computePremium(input, cyberFactor);
++      expect(result.total).toBe(15_567.75);
++      expect(result.statePremiumTax).toBe(267.75);
++      expect(result.triaPremium).toBe(0);
++      expect(result.lines.map((l) => l.label)).toEqual([
++        "Base premium",
++        "Deductible credit",
++        "Premium after minimum",
++        "State premium tax (FL)",
++      ]);
++    }
++  });
++
++  it("AC2: charges 3% of premium after minimum and taxes subtotal + TRIA", () => {
++    const result = computePremium({ ...cyberFL, triaTerrorism: true }, cyberFactor);
++    expect(result.triaPremium).toBe(459);
++    expect(result.statePremiumTax).toBe(275.78);
++    expect(result.total).toBe(16_034.78);
++  });
++
++  it("AC3: applies the $250 minimum to the endorsement", () => {
++    const result = computePremium(
++      {
++        lineOfBusiness: "cyber",
++        limitAmount: 100_000,
++        deductible: 10_000,
++        state: "OH",
++        triaTerrorism: true,
++      },
++      cyberFactor,
++    );
++    expect(result.triaPremium).toBe(250);
++    expect(result.statePremiumTax).toBe(55);
++    expect(result.total).toBe(2_805);
++  });
++
++  it("AC4: shows the endorsement as its own line before the single tax line", () => {
++    const result = computePremium({ ...cyberFL, triaTerrorism: true }, cyberFactor);
++    expect(result.lines.map((l) => l.label)).toEqual([
++      "Base premium",
++      "Deductible credit",
++      "Premium after minimum",
++      "TRIA terrorism endorsement",
++      "State premium tax (FL)",
++    ]);
++    expect(result.lines[3]!.amount).toBe(result.triaPremium);
++    expect(result.lines.filter((l) => l.label.startsWith("State premium tax"))).toHaveLength(1);
++  });
++
++  it("AC5: triaPremium is max(3% rounded, 250)", () => {
++    expect(triaPremium(15_300)).toBe(459);
++    expect(triaPremium(2_500)).toBe(250);
++    expect(triaPremium(8_000)).toBe(250);
++    expect(triaPremium(10_000)).toBe(300);
++  });
++
++  it("AC5: isTriaAvailable is false only for excess_casualty", () => {
++    expect(isTriaAvailable("excess_casualty")).toBe(false);
++    expect(isTriaAvailable("cyber")).toBe(true);
++    expect(isTriaAvailable("professional_liability")).toBe(true);
++    expect(isTriaAvailable("marine_cargo")).toBe(true);
++  });
++
++  it("AC6: throws for excess_casualty with TRIA, normal result otherwise", () => {
++    const base = {
++      lineOfBusiness: "excess_casualty" as const,
++      limitAmount: 5_000_000,
++      deductible: 100_000,
++      state: "NY",
++    };
++    expect(() => computePremium({ ...base, triaTerrorism: true }, cyberFactor)).toThrow(Error);
++    const omitted = computePremium(base, cyberFactor);
++    const off = computePremium({ ...base, triaTerrorism: false }, cyberFactor);
++    expect(omitted.lines).toHaveLength(4);
++    expect(omitted.total).toBeGreaterThan(0);
++    expect(off).toEqual(omitted);
++  });
++});

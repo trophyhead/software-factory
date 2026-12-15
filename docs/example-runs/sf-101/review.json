@@ -1,0 +1,26 @@
+{
+  "verdict": "approve",
+  "summary": "The change matches the approved design and I found no correctness problems. I followed the acceptance-criteria inputs through the code. AC2: 15,759 × 1.75% = 275.7825, which rounds to 275.78. AC7 (marine FL): subtotal 19,000, TRIA 570, tax 342.475, which roundCents rounds half-up to 342.48 because it uses toPrecision(15); total 19,912.48. When TRIA isn't selected, the calculation is the same as before: tria = 0, the tax is roundCents(subtotal × rate), and the same 4 lines come back. The existing rating tests weren't changed. I compared the locked-tests commit (a97e63c) with the implementation commit (d346021), and only source and UI files changed, so the locked AC tests weren't weakened. In the API route, the boolean check comes before the submission lookup, so the 404 for a missing submission still works. The excess-casualty 400 comes back before getRatingFactor, computePremium and insertQuote run, and only `triaTerrorism === true` is passed to the rating. The UI hides the option with the `hidden` attribute, and no CSS rule overrides it. The checkbox is cleared each time a submission is opened, and the flag is sent only when the box is ticked and visible. I found two small issues. A malformed JSON body now gets a 500 instead of a 400 from this route; this comes from the existing error handler. The UI also repeats the excess-casualty rule from the domain code.",
+  "findings": [
+    {
+      "severity": "minor",
+      "confidence": "medium",
+      "category": "same-pattern",
+      "file": "src/app.ts",
+      "line": 123,
+      "title": "Malformed JSON on the quote route returns 500 'internal error' instead of 400",
+      "detail": "The quote route now reads a JSON body. With Express ^4.22, express.json() sends a parse error with err.status = 400 (type 'entity.parse.failed') to the shared error handler, which always replies 500 {error:'internal error'}. Input: POST /api/submissions/1/quote with body `{\"triaTerrorism\": tru}`. Actual: 500. Expected: a client error (400), in line with AC9's validation errors. POST /api/submissions already behaves this way, so the problem existed before; this change gives it one more client-facing route.",
+      "suggestedFix": "In the error handler, check `(err as any).status` or `(err as any).type === 'entity.parse.failed'` and reply 400 { error: 'invalid JSON body' }. This belongs in a separate ticket, since the design left general error handling out of scope."
+    },
+    {
+      "severity": "nit",
+      "confidence": "high",
+      "category": "fragility",
+      "file": "public/app.js",
+      "line": 69,
+      "title": "The UI repeats the TRIA availability rule from isTriaAvailable",
+      "detail": "`s.line_of_business === \"excess_casualty\"` copies the rule in src/domain/rating.ts:62. If more lines are excluded later, the UI will still show the checkbox for them and those users will get the unhandled 400 described in the design's Risks section. The design told the developer to do it this way, so this is only a note for later.",
+      "suggestedFix": "When endorsements become data-driven (see the refactoring suggestions), send the availability flag to the client through the API, for example on the submission payload, instead of hard-coding it in app.js."
+    }
+  ]
+}

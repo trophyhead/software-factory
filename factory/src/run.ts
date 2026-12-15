@@ -50,15 +50,18 @@ export interface RunState {
   design?: {
     sessionId?: string;
     turns: number;
+    /** Latest proposal from the design agent, not yet approved. */
+    pending?: DesignDoc;
+    /** The approved design: the contract every later stage works against. */
     doc?: DesignDoc;
-    approval?: { by: string; at: string; sha256: string; approvedProtected: string[]; mode: "interactive" | "scripted" };
+    approval?: { by: string; at: string; sha256: string; approvedProtected: string[]; mode: "interactive" | "scripted" | "cli" };
   };
   tests?: { lockedFiles: Record<string, string>; commit?: string; redConfirmed: boolean };
-  code?: { iterations: number; sessionId?: string; commit?: string };
+  code?: { iterations: number; sessionId?: string; commit?: string; concerns?: string[] };
   verify?: { typecheck: boolean; unit: boolean; e2e: boolean | "skipped"; summary: string };
-  review?: { verdict: string; findings: ReviewFinding[]; fixRounds: number };
+  review?: { verdict: string; findings: ReviewFinding[]; fixRounds: number; reviewedCommit?: string; blocking?: number };
   pr?: { title: string; url?: string; bodyPath: string };
-  escalation?: { stage: string; reason: string; detail: string };
+  escalation?: { stage: string; reason: string; detail: string; notified?: boolean };
 }
 
 export interface ReviewFinding {

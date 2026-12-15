@@ -1,0 +1,124 @@
+diff --git a/target-app/e2e/expiration.spec.ts b/target-app/e2e/expiration.spec.ts
+new file mode 100644
+index 0000000..7ad1474
+--- /dev/null
++++ b/target-app/e2e/expiration.spec.ts
+@@ -0,0 +1,12 @@
++import { expect, test } from "@playwright/test";
++
++test("AC9: new submission shows calendar-year expiration date", async ({ page }) => {
++  await page.goto("/");
++  await page.getByTestId("new-insured-id").fill("4");
++  await page.getByTestId("new-line").selectOption("marine_cargo");
++  await page.getByTestId("new-effective").fill("2027-03-01");
++  await page.getByTestId("new-limit").fill("1000000");
++  await page.getByTestId("new-deductible").fill("10000");
++  await page.getByTestId("new-submit").click();
++  await expect(page.getByTestId("new-result")).toContainText("Expiration date: 2028-03-01");
++});
+diff --git a/target-app/src/domain/term.ts b/target-app/src/domain/term.ts
+index dd4da27..ce9b56a 100644
+--- a/target-app/src/domain/term.ts
++++ b/target-app/src/domain/term.ts
+@@ -8,10 +8,20 @@ function formatDate(d: Date): string {
+   return d.toISOString().slice(0, 10);
+ }
+ 
+-/** Policy term is one year from the effective date. Dates are YYYY-MM-DD. */
++/**
++ * Policy term is one calendar year from the effective date (same month and day,
++ * next year). A Feb 29 effective date clamps to Feb 28 of the next year.
++ * Dates are YYYY-MM-DD.
++ */
+ export function computeExpirationDate(effectiveDate: string): string {
+   const effective = parseDate(effectiveDate);
+-  return formatDate(new Date(effective.getTime() + 365 * 24 * 60 * 60 * 1000));
++  const year = effective.getUTCFullYear();
++  const month = effective.getUTCMonth();
++  const day = effective.getUTCDate();
++  if (month === 1 && day === 29) {
++    return formatDate(new Date(Date.UTC(year + 1, 1, 28)));
++  }
++  return formatDate(new Date(Date.UTC(year + 1, month, day)));
+ }
+ 
+ /** Number of days between two YYYY-MM-DD dates. */
+diff --git a/target-app/tests/unit/term.test.ts b/target-app/tests/unit/term.test.ts
+index f6a530b..d98976c 100644
+--- a/target-app/tests/unit/term.test.ts
++++ b/target-app/tests/unit/term.test.ts
+@@ -12,6 +12,74 @@ describe("computeExpirationDate", () => {
+   });
+ });
+ 
++const DAY = 24 * 60 * 60 * 1000;
++
++/** Every YYYY-MM-DD from start to end inclusive (test-local helper). */
++function allDates(start: string, end: string): string[] {
++  const out: string[] = [];
++  for (let t = Date.parse(`${start}T00:00:00Z`); t <= Date.parse(`${end}T00:00:00Z`); t += DAY) {
++    out.push(new Date(t).toISOString().slice(0, 10));
++  }
++  return out;
++}
++
++describe("computeExpirationDate calendar-year behavior (SF-102)", () => {
++  it("AC1: 2027-03-01 expires 2028-03-01", () => {
++    expect(computeExpirationDate("2027-03-01")).toBe("2028-03-01");
++  });
++
++  it("AC2: dates inside the leap-crossing window keep month and day", () => {
++    expect(computeExpirationDate("2027-12-15")).toBe("2028-12-15");
++    expect(computeExpirationDate("2028-02-28")).toBe("2029-02-28");
++  });
++
++  it("AC3: edges of the leap window", () => {
++    expect(computeExpirationDate("2027-02-28")).toBe("2028-02-28");
++    expect(computeExpirationDate("2028-03-01")).toBe("2029-03-01");
++  });
++
++  it("AC4: leap-day effective date clamps to Feb 28", () => {
++    expect(computeExpirationDate("2028-02-29")).toBe("2029-02-28");
++    expect(computeExpirationDate("2032-02-29")).toBe("2033-02-28");
++  });
++
++  it("AC5: existing behavior still holds", () => {
++    expect(computeExpirationDate("2026-01-15")).toBe("2027-01-15");
++    expect(computeExpirationDate("2026-06-30")).toBe("2027-06-30");
++    expect(computeExpirationDate("2026-12-31")).toBe("2027-12-31");
++  });
++
++  it("AC6: same MM-DD, year + 1, valid date for every non-Feb-29 date 2026-2033", () => {
++    const dates = allDates("2026-01-01", "2033-12-31").filter((d) => d.slice(5) !== "02-29");
++    expect(dates.length).toBe(2922 - 2);
++    const bad = dates.filter((d) => {
++      const x = computeExpirationDate(d);
++      return !(x === `${Number(d.slice(0, 4)) + 1}${d.slice(4)}` && isValidDate(x));
++    });
++    expect(bad).toEqual([]);
++  });
++
++  it("AC7: explicit term lengths", () => {
++    expect(termDays("2027-03-01", computeExpirationDate("2027-03-01"))).toBe(366);
++    expect(termDays("2028-02-28", computeExpirationDate("2028-02-28"))).toBe(366);
++    expect(termDays("2028-02-29", computeExpirationDate("2028-02-29"))).toBe(365);
++    expect(termDays("2027-02-28", computeExpirationDate("2027-02-28"))).toBe(365);
++    expect(termDays("2028-03-01", computeExpirationDate("2028-03-01"))).toBe(365);
++  });
++
++  it("AC7: term is 366 days iff a Feb 29 falls in (E, X], else 365, for every date 2026-2033", () => {
++    const feb29s = ["2028-02-29", "2032-02-29"]; // leap days in range of all terms (2026..2034)
++    const dates = allDates("2026-01-01", "2033-12-31");
++    expect(dates.length).toBe(2922);
++    const mismatches = dates.filter((e) => {
++      const x = computeExpirationDate(e);
++      const expected = feb29s.some((f) => f > e && f <= x) ? 366 : 365;
++      return termDays(e, x) !== expected;
++    });
++    expect(mismatches).toEqual([]);
++  });
++});
++
+ describe("termDays", () => {
+   it("counts days between dates", () => {
+     expect(termDays("2026-01-15", "2027-01-15")).toBe(365);

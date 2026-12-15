@@ -6,10 +6,11 @@
 //   exit 0  → the call proceeds
 //   exit 2  → the call is blocked; stderr is shown to the agent as the reason
 //
-// Fail-closed: any error in here blocks the call rather than allowing it.
+// Fail-closed: any error in here blocks the call rather than allowing it,
+// including failing to load the policy module (hence the dynamic import
+// inside the try) and any tool this file doesn't know.
 
 import { readFileSync, appendFileSync } from "node:fs";
-import { checkPath, checkCommand, toProjectPath } from "../src/policy-core.mjs";
 
 const FILE_TOOLS = {
   Read: { key: "file_path", op: "read" },
@@ -17,17 +18,23 @@ const FILE_TOOLS = {
   MultiEdit: { key: "file_path", op: "write" },
   Write: { key: "file_path", op: "write" },
   NotebookEdit: { key: "notebook_path", op: "write" },
-  Glob: { key: "path", op: "read" },
-  Grep: { key: "path", op: "read" },
+  Glob: { key: "path", op: "read", dir: true },
+  Grep: { key: "path", op: "read", dir: true },
 };
-// Tools no factory agent is ever given. Listed so a misconfigured stage still fails closed.
-const NEVER = new Set(["PowerShell", "WebFetch", "WebSearch", "Agent", "Task"]);
+// Harness tools that touch no file and run nothing: allowed.
+// StructuredOutput is how --json-schema returns the stage's verdict.
+const INERT = new Set(["StructuredOutput", "TodoWrite"]);
+// Every other tool (shell variants, web, sub-agents, MCP tools, anything a
+// future harness adds) is denied by default.
+
+let core;
 
 let input = "";
 process.stdin.on("data", (d) => (input += d));
-process.stdin.on("end", () => {
+process.stdin.on("end", async () => {
   let cfg;
   try {
+    core ??= await import("../src/policy-core.mjs");
     cfg = JSON.parse(readFileSync(process.argv[2], "utf8"));
     const call = JSON.parse(input);
     const decision = decide(cfg, call);
@@ -44,23 +51,37 @@ process.stdin.on("end", () => {
 function decide(cfg, call) {
   const tool = call.tool_name;
   const args = call.tool_input ?? {};
-  if (NEVER.has(tool)) {
-    return { allowed: false, rule: "tool-denied", reason: `${tool} is not available to factory agents.` };
-  }
+  const { checkPath, checkCommand, toProjectPath } = core;
   if (tool === "Bash") {
     if (cfg.readOnly && !cfg.commands.allowed.length) {
       return { allowed: false, rule: "read-only-stage", reason: "This stage may not run commands." };
     }
-    return checkCommand(cfg, args.command ?? "");
+    return checkCommand(cfg, args.command ?? "", call.cwd);
   }
   const spec = FILE_TOOLS[tool];
-  if (!spec) return { allowed: true, rule: "non-file-tool", reason: "" };
+  if (!spec) {
+    if (INERT.has(tool)) return { allowed: true, rule: "inert-tool", reason: "" };
+    return { allowed: false, rule: "tool-denied", reason: `${tool} is not available to factory agents.` };
+  }
   if ((tool === "Glob" || tool === "Grep") && /(^|[\\/])\.\.([\\/]|$)/.test(`${args.pattern ?? ""} ${args.glob ?? ""}`)) {
     return { allowed: false, rule: "outside-root", reason: "Search patterns may not climb out of the project root." };
   }
-  const target = args[spec.key];
-  if (!target) return { allowed: true, rule: "default-path", reason: "" };
-  return checkPath(cfg, toProjectPath(cfg.root, call.cwd, target), spec.op);
+  // A file filter that names denied files ("**/*.pem", ".env") is refused like a direct read.
+  if (tool === "Grep" && args.glob && !checkPath(cfg, String(args.glob).replace(/^\*\*\//, ""), "read").allowed) {
+    return { allowed: false, rule: "denied", reason: `The file filter "${args.glob}" selects files no agent may read.` };
+  }
+  // A search with no path searches the agent's working directory.
+  const target = args[spec.key] || (spec.dir ? "." : undefined);
+  if (!target) return { allowed: false, rule: "no-path", reason: `${tool} needs a path.` };
+  const rel = toProjectPath(cfg.root, call.cwd, target);
+  const verdict = checkPath(cfg, rel, spec.op);
+  if (!verdict.allowed || !spec.dir || rel === null) return verdict;
+  // A search reads everything under its path: refuse a directory the policy denies as a whole.
+  const inside = checkPath(cfg, rel === "." ? "__probe__" : `${rel}/__probe__`, "read");
+  if (!inside.allowed) {
+    return { allowed: false, rule: inside.rule, reason: `Searching "${rel}" would read denied files. ${inside.reason}` };
+  }
+  return verdict;
 }
 
 function record(cfg, call, decision) {
