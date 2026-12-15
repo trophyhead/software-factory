@@ -1,0 +1,368 @@
+diff --git a/target-app/e2e/quote.spec.ts b/target-app/e2e/quote.spec.ts
+index bdc1cdb..759516b 100644
+--- a/target-app/e2e/quote.spec.ts
++++ b/target-app/e2e/quote.spec.ts
+@@ -9,3 +9,74 @@ test("open a submission and get a quote", async ({ page }) => {
+   await expect(total).toBeVisible();
+   await expect(total).toHaveText(/\$[\d,]+\.\d{2}/);
+ });
++
++const TRIA_LABEL = "TRIA terrorism endorsement";
++
++test.describe("SF-101 TRIA API", () => {
++  test("AC7: excess casualty rejects TRIA; bad type rejected; false/no body ok", async ({
++    request,
++  }) => {
++    const rejected = await request.post("/api/submissions/8/quote", { data: { terrorism: true } });
++    expect(rejected.status()).toBe(400);
++    expect((await rejected.json()).error).toBe(
++      "TRIA terrorism endorsement is not available for excess_casualty",
++    );
++
++    const off = await request.post("/api/submissions/8/quote", { data: { terrorism: false } });
++    expect(off.status()).toBe(201);
++    const none = await request.post("/api/submissions/8/quote");
++    expect(none.status()).toBe(201);
++
++    const bad = await request.post("/api/submissions/1/quote", { data: { terrorism: "yes" } });
++    expect(bad.status()).toBe(400);
++    expect((await bad.json()).errors).toEqual(["terrorism must be a boolean"]);
++  });
++
++  test("AC8: marine cargo quote with and without TRIA", async ({ request }) => {
++    const withTria = await request.post("/api/submissions/1/quote", { data: { terrorism: true } });
++    expect(withTria.status()).toBe(201);
++    const q = await withTria.json();
++    expect(Number(q.total_premium)).toBe(19_912.48);
++    const lines = q.breakdown as Array<{ label: string; amount: number }>;
++    expect(Number(lines.find((l) => l.label === TRIA_LABEL)?.amount)).toBe(570);
++    expect(Number(lines.find((l) => l.label === "State premium tax (FL)")?.amount)).toBe(342.48);
++
++    const plain = await request.post("/api/submissions/1/quote");
++    expect(plain.status()).toBe(201);
++    const p = await plain.json();
++    expect(Number(p.total_premium)).toBe(19_332.5);
++    expect(p.breakdown).toHaveLength(4);
++  });
++});
++
++test.describe("SF-101 TRIA UI", () => {
++  test("AC9: ticking TRIA adds the line and total; unticked has none", async ({ page }) => {
++    await page.goto("/");
++    await page.getByTestId("submission-row-1").click();
++    const box = page.getByTestId("tria-checkbox");
++    await expect(box).not.toBeChecked();
++    await box.check();
++    await page.getByTestId("quote-button").click();
++    await expect(page.getByTestId("quote-total")).toHaveText("$19,912.48");
++    const triaRow = page.locator("tr", { hasText: TRIA_LABEL });
++    await expect(triaRow).toBeVisible();
++    await expect(triaRow).toContainText("$570.00");
++
++    await page.getByTestId("submission-row-1").click();
++    await expect(box).not.toBeChecked();
++    await page.getByTestId("quote-button").click();
++    await expect(page.getByTestId("quote-total")).toHaveText("$19,332.50");
++    await expect(page.getByText(TRIA_LABEL)).toHaveCount(0);
++  });
++
++  test("AC10: option hidden for excess casualty and reset on switch", async ({ page }) => {
++    await page.goto("/");
++    await page.getByTestId("submission-row-1").click();
++    await page.getByTestId("tria-checkbox").check();
++    await page.getByTestId("submission-row-8").click();
++    await expect(page.getByTestId("tria-option")).toBeHidden();
++    await page.getByTestId("submission-row-1").click();
++    await expect(page.getByTestId("tria-option")).toBeVisible();
++    await expect(page.getByTestId("tria-checkbox")).not.toBeChecked();
++  });
++});
+diff --git a/target-app/public/app.js b/target-app/public/app.js
+index 724b4b9..d5f8c85 100644
+--- a/target-app/public/app.js
++++ b/target-app/public/app.js
+@@ -66,12 +66,17 @@ function showDetail(s, row) {
+     dd.textContent = v;
+     dl.append(dt, dd);
+   }
++  $("tria-checkbox").checked = false;
++  $("tria-option").hidden = s.line_of_business === "excess_casualty";
+   $("quote-result").hidden = true;
+   $("detail-panel").hidden = false;
+ }
+ 
+ $("quote-button").addEventListener("click", async () => {
+-  const quote = await api(`/api/submissions/${selectedId}/quote`, { method: "POST" });
++  const quote = await api(`/api/submissions/${selectedId}/quote`, {
++    method: "POST",
++    body: JSON.stringify({ terrorism: $("tria-checkbox").checked }),
++  });
+   const table = $("quote-lines");
+   table.replaceChildren();
+   for (const line of quote.breakdown) {
+diff --git a/target-app/public/index.html b/target-app/public/index.html
+index 9f58ce2..bba8acf 100644
+--- a/target-app/public/index.html
++++ b/target-app/public/index.html
+@@ -27,6 +27,10 @@
+       <section class="card" id="detail-panel" hidden>
+         <h2>Submission detail</h2>
+         <dl id="detail"></dl>
++        <label id="tria-option" data-testid="tria-option">
++          <input type="checkbox" id="tria-checkbox" data-testid="tria-checkbox" />
++          Add TRIA terrorism coverage
++        </label>
+         <button type="button" data-testid="quote-button" id="quote-button">Get quote</button>
+         <div id="quote-result" data-testid="quote-result" hidden>
+           <table id="quote-lines"></table>
+diff --git a/target-app/public/styles.css b/target-app/public/styles.css
+index 83d3612..c54a7c7 100644
+--- a/target-app/public/styles.css
++++ b/target-app/public/styles.css
+@@ -19,6 +19,8 @@ button { background: var(--brand); color: #fff; border: 0; border-radius: 4px; p
+ button:hover { filter: brightness(1.1); }
+ form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: .75rem; align-items: end; }
+ label { display: grid; gap: .2rem; color: var(--muted); font-size: .85rem; }
++label[hidden] { display: none; }
++#tria-option { margin: .75rem 0; }
+ input, select { font: inherit; padding: .4rem; border: 1px solid var(--line); border-radius: 4px; color: var(--ink); }
+ .total { font-size: 1.1rem; }
+ .error { color: #b00020; }
+diff --git a/target-app/src/app.ts b/target-app/src/app.ts
+index dfce0a1..9ab3d80 100644
+--- a/target-app/src/app.ts
++++ b/target-app/src/app.ts
+@@ -1,7 +1,7 @@
+ import express from "express";
+ import type { NextFunction, Request, Response } from "express";
+ import { fileURLToPath } from "node:url";
+-import { LINES_OF_BUSINESS, computePremium } from "./domain/rating.js";
++import { LINES_OF_BUSINESS, computePremium, isTerrorismEligible } from "./domain/rating.js";
+ import type { LineOfBusiness } from "./domain/rating.js";
+ import { computeExpirationDate, isValidDate } from "./domain/term.js";
+ import {
+@@ -83,8 +83,17 @@ export function createApp(): express.Express {
+   app.post("/api/submissions/:id/quote", async (req, res) => {
+     const id = parseId(req.params.id);
+     if (id === null) return void res.status(400).json({ error: "invalid id" });
++    const quoteBody = (req.body ?? {}) as Record<string, unknown>;
++    if (quoteBody.terrorism !== undefined && typeof quoteBody.terrorism !== "boolean") {
++      return void res.status(400).json({ errors: ["terrorism must be a boolean"] });
++    }
+     const submission = await getSubmission(id);
+     if (!submission) return void res.status(404).json({ error: "submission not found" });
++    if (quoteBody.terrorism === true && !isTerrorismEligible(submission.line_of_business)) {
++      return void res.status(400).json({
++        error: "TRIA terrorism endorsement is not available for excess_casualty",
++      });
++    }
+     const factor = await getRatingFactor(submission.line_of_business);
+     if (!factor) return void res.status(404).json({ error: "rating factor not found" });
+ 
+@@ -94,6 +103,7 @@ export function createApp(): express.Express {
+         limitAmount: submission.limit_amount,
+         deductible: submission.deductible,
+         state: submission.state,
++        terrorism: quoteBody.terrorism === true,
+       },
+       factor,
+     );
+diff --git a/target-app/src/domain/rating.ts b/target-app/src/domain/rating.ts
+index 4a931ce..7957bbf 100644
+--- a/target-app/src/domain/rating.ts
++++ b/target-app/src/domain/rating.ts
+@@ -18,6 +18,7 @@ export interface RatingInput {
+   limitAmount: number;
+   deductible: number;
+   state: string;
++  terrorism?: boolean;
+ }
+ 
+ export interface RatingFactor {
+@@ -29,6 +30,7 @@ export interface PremiumResult {
+   basePremium: number;
+   deductibleCredit: number;
+   statePremiumTax: number;
++  terrorismPremium: number;
+   total: number;
+   lines: Array<{ label: string; amount: number }>;
+ }
+@@ -52,18 +54,36 @@ export function statePremiumTaxRate(state: string): number {
+   }
+ }
+ 
++export const TRIA_RATE = 0.03;
++export const TRIA_MIN_PREMIUM = 250;
++
++export function isTerrorismEligible(line: LineOfBusiness): boolean {
++  return line !== "excess_casualty";
++}
++
++export function terrorismPremium(subtotal: number): number {
++  return Math.max(roundCents(subtotal * TRIA_RATE), TRIA_MIN_PREMIUM);
++}
++
+ export function computePremium(input: RatingInput, factor: RatingFactor): PremiumResult {
+   const basePremium = roundCents(input.limitAmount * factor.baseRate);
+   const deductibleCredit = roundCents(basePremium * deductibleCreditRate(input.deductible));
+   const subtotal = Math.max(roundCents(basePremium - deductibleCredit), factor.minPremium);
+-  const statePremiumTax = roundCents(subtotal * statePremiumTaxRate(input.state));
+-  const total = roundCents(subtotal + statePremiumTax);
++  // TRIA terrorism endorsement: rating approved under actuarial sign-off ACT-2026-114.
++  const elected = input.terrorism === true;
++  if (elected && !isTerrorismEligible(input.lineOfBusiness)) {
++    throw new Error(`TRIA terrorism endorsement is not available for ${input.lineOfBusiness}`);
++  }
++  const tria = elected ? terrorismPremium(subtotal) : 0;
++  const statePremiumTax = roundCents((subtotal + tria) * statePremiumTaxRate(input.state));
++  const total = roundCents(subtotal + tria + statePremiumTax);
+ 
+   const lines = [
+     { label: "Base premium", amount: basePremium },
+     { label: "Deductible credit", amount: -deductibleCredit },
+     { label: "Premium after minimum", amount: subtotal },
++    ...(elected ? [{ label: "TRIA terrorism endorsement", amount: tria }] : []),
+     { label: `State premium tax (${input.state.toUpperCase()})`, amount: statePremiumTax },
+   ];
+-  return { basePremium, deductibleCredit, statePremiumTax, total, lines };
++  return { basePremium, deductibleCredit, statePremiumTax, terrorismPremium: tria, total, lines };
+ }
+diff --git a/target-app/tests/unit/rating.test.ts b/target-app/tests/unit/rating.test.ts
+index d137884..1e15a77 100644
+--- a/target-app/tests/unit/rating.test.ts
++++ b/target-app/tests/unit/rating.test.ts
+@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
+ import {
+   computePremium,
+   deductibleCreditRate,
++  isTerrorismEligible,
+   statePremiumTaxRate,
++  terrorismPremium,
+ } from "../../src/domain/rating.js";
+ 
+ const cyberFactor = { baseRate: 0.0085, minPremium: 2500 };
+@@ -48,3 +50,124 @@ describe("computePremium", () => {
+     expect(result.total).toBe(2_550);
+   });
+ });
++
++describe("SF-101 TRIA terrorism endorsement", () => {
++  const baseLabels = [
++    "Base premium",
++    "Deductible credit",
++    "Premium after minimum",
++    "State premium tax (FL)",
++  ];
++
++  it("AC1: omitting terrorism or passing false leaves quotes unchanged", () => {
++    const input = {
++      lineOfBusiness: "cyber" as const,
++      limitAmount: 2_000_000,
++      deductible: 100_000,
++      state: "FL",
++    };
++    const results = [
++      computePremium(input, cyberFactor),
++      computePremium({ ...input, terrorism: false }, cyberFactor),
++    ];
++    expect(results).toHaveLength(2);
++    for (const result of results) {
++      expect(result.total).toBe(15_567.75);
++      expect(result.lines).toHaveLength(4);
++      expect(result.lines.map((l) => l.label)).toEqual(baseLabels);
++      expect(result.terrorismPremium).toBe(0);
++    }
++    const oh = computePremium(
++      { lineOfBusiness: "cyber", limitAmount: 100_000, deductible: 10_000, state: "OH" },
++      cyberFactor,
++    );
++    expect(oh.total).toBe(2_550);
++    expect(oh.lines).toHaveLength(4);
++    expect(oh.terrorismPremium).toBe(0);
++  });
++
++  it("AC2: TRIA adds its own line after the minimum and before tax", () => {
++    const result = computePremium(
++      {
++        lineOfBusiness: "cyber",
++        limitAmount: 2_000_000,
++        deductible: 25_000,
++        state: "TX",
++        terrorism: true,
++      },
++      cyberFactor,
++    );
++    expect(result.terrorismPremium).toBe(510);
++    expect(result.statePremiumTax).toBe(280.16);
++    expect(result.total).toBe(17_790.16);
++    expect(result.lines.map((l) => l.label)).toEqual([
++      "Base premium",
++      "Deductible credit",
++      "Premium after minimum",
++      "TRIA terrorism endorsement",
++      "State premium tax (TX)",
++    ]);
++    expect(result.lines.map((l) => Math.abs(l.amount))).toEqual([17_000, 0, 17_000, 510, 280.16]);
++  });
++
++  it("AC3: state tax is a single line on subtotal plus TRIA", () => {
++    const result = computePremium(
++      {
++        lineOfBusiness: "professional_liability",
++        limitAmount: 3_000_000,
++        deductible: 50_000,
++        state: "NY",
++        terrorism: true,
++      },
++      { baseRate: 0.006, minPremium: 3000 },
++    );
++    expect(result.terrorismPremium).toBe(513);
++    expect(result.statePremiumTax).toBe(634.07);
++    expect(result.total).toBe(18_247.07);
++    expect(result.lines.filter((l) => l.label.startsWith("State premium tax"))).toHaveLength(1);
++    expect(result.lines.find((l) => l.label === "Premium after minimum")?.amount).toBe(17_100);
++  });
++
++  it("AC4: the $250 TRIA minimum applies to the premium after minimum", () => {
++    const result = computePremium(
++      {
++        lineOfBusiness: "cyber",
++        limitAmount: 100_000,
++        deductible: 10_000,
++        state: "OH",
++        terrorism: true,
++      },
++      cyberFactor,
++    );
++    expect(result.lines.find((l) => l.label === "Premium after minimum")?.amount).toBe(2_500);
++    expect(result.terrorismPremium).toBe(250);
++    expect(result.statePremiumTax).toBe(55);
++    expect(result.total).toBe(2_805);
++  });
++
++  it("AC5: terrorismPremium boundaries", () => {
++    expect(terrorismPremium(8_000)).toBe(250);
++    expect(terrorismPremium(8_333.33)).toBe(250);
++    expect(terrorismPremium(8_400)).toBe(252);
++    expect(terrorismPremium(17_000)).toBe(510);
++  });
++
++  it("AC6: excess casualty is ineligible and computePremium throws", () => {
++    expect(isTerrorismEligible("excess_casualty")).toBe(false);
++    expect(isTerrorismEligible("cyber")).toBe(true);
++    expect(isTerrorismEligible("professional_liability")).toBe(true);
++    expect(isTerrorismEligible("marine_cargo")).toBe(true);
++    expect(() =>
++      computePremium(
++        {
++          lineOfBusiness: "excess_casualty",
++          limitAmount: 1_000_000,
++          deductible: 10_000,
++          state: "TX",
++          terrorism: true,
++        },
++        cyberFactor,
++      ),
++    ).toThrow(Error);
++  });
++});

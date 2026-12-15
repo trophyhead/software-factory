@@ -7,6 +7,7 @@ with `npm run factory -- export <run>`. Only machine-local paths were scrubbed.
 |---|---|---|
 | [`sf-102/`](sf-102/) | Bug fixed. The first build escalated on a contradictory acceptance criterion; the design was amended and the rebuild went green on the first attempt | [`design-dialogue.md`](sf-102/design-dialogue.md) → [`ESCALATION-attempt1.md`](sf-102/ESCALATION-attempt1.md) → [`PR.md`](sf-102/PR.md) |
 | [`sf-101/`](sf-101/) | Feature built with a protected path approved by name. The first build escalated because the locked tests didn't compile under strict settings; the tests stage was re-run | [`design-dialogue.md`](sf-101/design-dialogue.md) → [`ESCALATION-attempt1.md`](sf-101/ESCALATION-attempt1.md) → [`PR.md`](sf-101/PR.md) |
+| [`sf-101-rerun/`](sf-101-rerun/) | The same ticket re-run on the current engine, after both red-team rounds. Built on the first attempt; a browser test then failed in verify, one bounded fix round made it green; the reviewer found two minor test gaps. $3.43. Its ledger records the policy versions in force, and a chained shell command the test author tried that the guard blocked | [`design-dialogue.md`](sf-101-rerun/design-dialogue.md) → [`ticket-comment.md`](sf-101-rerun/ticket-comment.md) → [`PR.md`](sf-101-rerun/PR.md) |
 | [`sf-103/`](sf-103/) | Nothing built, on purpose. Routed to actuarial, filings, DBA, privacy and security | [`design-dialogue.md`](sf-103/design-dialogue.md) → [`ESCALATION.md`](sf-103/ESCALATION.md) |
 
 ## What each file is

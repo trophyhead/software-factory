@@ -1,0 +1,26 @@
+{
+  "verdict": "approve",
+  "summary": "The implementation follows the approved design closely, and I found no correctness issues. I checked the TRIA math against each acceptance criterion. AC2: 17,000 → TRIA 510, tax 280.16, total 17,790.16. AC3: 17,100 → TRIA 513, tax 634.07. AC4: the 250 floor gives a total of 2,805. AC8: 19,000 → TRIA 570, tax on 19,570 is 342.475, which roundCents rounds half-up to 342.48. All of these come out as specified. When terrorism is not elected, tria is 0, so subtotal + 0 gives the same tax and total as before. No TRIA line is added, and the labels and order are unchanged. The route checks the body type before looking up the submission and checks eligibility before rating or saving the quote, so excess casualty with TRIA returns 400 and never reaches computePremium's throw or insertQuote. On the UI side, `label[hidden] { display:none }` is needed because the global `label { display:grid }` rule would otherwise keep the hidden option visible. showDetail resets the checkbox, so a hidden excess-casualty option always sends false. Nothing else reads the breakdown by position or by line count. The locked test commit (417544d) was not changed by the implementation commits. The diff only touches files in the approved scope. Before merging, a human reviewer still needs to check the 3% rate, the $250 floor, and tax on subtotal + TRIA against memo ACT-2026-114. I can't verify those from the code. My findings are two minor test-coverage gaps.",
+  "findings": [
+    {
+      "severity": "minor",
+      "confidence": "high",
+      "category": "test-quality",
+      "file": "tests/unit/rating.test.ts",
+      "line": 108,
+      "title": "AC2 compares line amounts through Math.abs, so a sign error would not be caught",
+      "detail": "The test checks `result.lines.map((l) => Math.abs(l.amount))` against [17000, 0, 17000, 510, 280.16]. A sign mistake on any line would still pass. For example, if the TRIA line were stored as -510 (a credit), or the deductible credit sign were flipped, the line amounts would no longer add up to the total, but the test would stay green. AC2 lists the expected signed amounts (including 'Deductible credit' -0), and a sign mistake like this is plausible. This assertion is the only place the unit suite checks the TRIA line's amount in the breakdown. The other checks use `result.terrorismPremium`, not the line itself.",
+      "suggestedFix": "Compare signed amounts, for example `expect(result.lines.map((l) => l.amount + 0)).toEqual([17_000, 0, 17_000, 510, 280.16])` (`+ 0` turns -0 into 0). Or check the TRIA line directly with `expect(result.lines[3]).toEqual({ label: 'TRIA terrorism endorsement', amount: 510 })`. This file is part of the locked tests, so the change would need to go through the test-lock process."
+    },
+    {
+      "severity": "minor",
+      "confidence": "medium",
+      "category": "test-quality",
+      "file": "e2e/quote.spec.ts",
+      "line": 17,
+      "title": "No test checks that a rejected TRIA request leaves no quote row",
+      "detail": "The design says the excess-casualty 400 must happen \"before calling computePremium or insertQuote\". The current code does this correctly: the check at src/app.ts:92 runs before getRatingFactor and insertQuote. AC7 only checks the status code and the message, though. If the eligibility check were moved below insertQuote, or computePremium's throw were relied on instead, an orphaned quote could be saved or a 500 returned, and AC7 would still pass as long as the status was 400. The design also says the e2e tests avoid row-count checks, so this is a deliberate gap rather than an oversight.",
+      "suggestedFix": "Optional: add a check that the 400 response has no `id` or `total_premium`. Or keep the route-level guard as it is and mention the ordering requirement in a code comment at src/app.ts:92, so a later refactor doesn't move it below insertQuote."
+    }
+  ]
+}
