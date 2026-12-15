@@ -1,0 +1,29 @@
+{
+  "name": "software-factory",
+  "version": "0.1.0",
+  "description": "A governed, human-gated AI software factory: ticket → ephemeral env → design dialogue → test-first code loop → independent review → PR. Humans own the design and the merge.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "factory": "./bin/factory.mjs"
+  },
+  "scripts": {
+    "factory": "tsx factory/src/cli.ts",
+    "typecheck": "tsc --noEmit -p factory",
+    "test": "vitest run --root factory",
+    "canonical:up": "docker compose up -d canonical-db"
+  },
+  "dependencies": {
+    "yaml": "^2.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}

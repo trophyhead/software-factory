@@ -1,0 +1,10 @@
+node_modules/
+.factory/
+!docs/example-runs/**
+*.log
+.env
+.env.*
+test-results/
+playwright-report/
+.DS_Store
+Thumbs.db

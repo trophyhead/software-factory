@@ -1,0 +1,24 @@
+# The "canonical" database: a stand-in for the latest production-shaped database.
+# It deliberately contains (fake) PII. Developers never touch it directly —
+# `factory snapshot` produces a sanitized dump, and every run gets its own
+# throwaway Postgres container restored from that sanitized dump.
+services:
+  canonical-db:
+    image: postgres:16-alpine
+    container_name: sf-canonical-db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: canonical
+    ports:
+      - "55432:5432"
+    volumes:
+      - sf-canonical-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d canonical"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  sf-canonical-data:

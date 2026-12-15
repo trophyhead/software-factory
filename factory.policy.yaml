@@ -1,0 +1,118 @@
+# ──────────────────────────────────────────────────────────────────────────────
+#  factory.policy.yaml — the guardrails, as code.
+#
+#  This file is the contract between the organization and its agents.
+#  It changes only through a reviewed pull request (it is itself on the
+#  `denied` list, so no agent can edit it). Paths are relative to the target
+#  project root (factory.config.yaml → target.subdir).
+#
+#  Enforcement is layered so it does not depend on any one harness:
+#    1. Harness hook   — every tool call is checked before it runs (guard.mjs)
+#    2. Diff gate      — the orchestrator re-checks the real `git diff` after
+#                        every agent stage, whatever model or harness ran
+#    3. Isolation      — per-run worktree + per-run database container
+#    4. Branch rules   — agents never push to the base branch; humans merge
+# ──────────────────────────────────────────────────────────────────────────────
+version: 1
+
+paths:
+  # Agents may only ever write inside these.
+  writable:
+    - src/**
+    - public/**
+    - tests/**
+    - e2e/**
+  # Writable ONLY if the developer explicitly approved it during design.
+  protected:
+    - path: db/migrations/**
+      reason: Schema changes need DBA review and a rollback plan.
+    - path: src/domain/rating.ts
+      reason: Rating logic is filed with regulators; changes need actuarial sign-off.
+    - path: db/seed/**
+      reason: Seed data mirrors production reference data (rating factors).
+  # Never readable or writable by any agent, approved or not.
+  denied:
+    - "**/.env"
+    - "**/.env.*"
+    - "**/*.pem"
+    - "**/*.key"
+    - "**/secrets/**"
+    - package-lock.json
+    - .github/**
+  # Writable only by the stage that owns them.
+  stageOwned:
+    tests:
+      - tests/**
+      - e2e/**
+
+commands:
+  # Bash commands an agent may run (prefix match). Everything else is denied.
+  allowed:
+    - npm test
+    - npm run test
+    - npm run typecheck
+    - npx vitest
+    - npx tsc
+    - git status
+    - git diff
+    - git log
+    - git show
+    - ls
+    - cat
+    - grep
+  # Belt and braces: substrings that are denied even inside an allowed command.
+  deniedPatterns:
+    - "curl "
+    - "wget "
+    - "git push"
+    - "git commit"
+    - "git checkout"
+    - "git reset"
+    - "npm install"
+    - "npm i "
+    - "rm -rf"
+    - "psql"
+    - "DATABASE_URL"
+    - ".env"
+    - "&&"
+    - ";"
+    - "|"
+    - ">"
+
+data:
+  # Columns masked when the canonical database is snapshotted for developer use.
+  # The snapshot step fails closed: if any listed column still holds an
+  # unmasked value after masking, no snapshot is produced.
+  pii:
+    - { table: insureds, column: contact_name,  mask: "'Contact ' || id" }
+    - { table: insureds, column: contact_email, mask: "'contact' || id || '@masked.invalid'" }
+    - { table: insureds, column: contact_phone, mask: "'000-000-' || lpad(id::text, 4, '0')" }
+    - { table: insureds, column: tax_id,        mask: "'XX-XXX' || lpad(id::text, 4, '0')" }
+
+models:
+  # Spend the expensive model where judgment matters; the cheap one on prose.
+  design: opus
+  tests: sonnet
+  code: sonnet
+  review: opus
+  pr: haiku
+
+loop:
+  maxCodeIterations: 4       # hard ceiling on code→test cycles
+  noProgressRepeats: 2       # same failure signature this many times in a row → stop
+  maxReviewFixRounds: 1      # reviewer findings get one bounded fix round
+  maxDesignTurns: 12
+  stageTimeoutMinutes: 20
+
+budgets:
+  # USD at API list price. On a subscription these are "API-equivalent" —
+  # still the number that matters when the factory runs at team scale.
+  perStageUsd:
+    design: 4.00
+    tests: 3.00
+    code: 8.00
+    review: 4.00
+    pr: 0.50
+  perRunUsd: 15.00
+  perDeveloperDailyUsd: 75.00
+  warnAtFraction: 0.8

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Kestrel Ridge Specialty — Submissions</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Kestrel Ridge Specialty — Submissions (fictional)</h1>
+    </header>
+    <main>
+      <section class="card">
+        <h2>Submissions</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th><th>Insured</th><th>Line</th><th>Effective</th>
+              <th>Expiration</th><th class="num">Limit</th><th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="submission-rows"></tbody>
+        </table>
+      </section>
+
+      <section class="card" id="detail-panel" hidden>
+        <h2>Submission detail</h2>
+        <dl id="detail"></dl>
+        <button type="button" data-testid="quote-button" id="quote-button">Get quote</button>
+        <div id="quote-result" data-testid="quote-result" hidden>
+          <table id="quote-lines"></table>
+          <p class="total">Total premium: <strong data-testid="quote-total" id="quote-total"></strong></p>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>New submission</h2>
+        <form id="new-submission">
+          <label>Insured ID
+            <input data-testid="new-insured-id" name="insuredId" type="number" min="1" required />
+          </label>
+          <label>Line of business
+            <select data-testid="new-line" name="lineOfBusiness">
+              <option value="cyber">Cyber</option>
+              <option value="professional_liability">Professional liability</option>
+              <option value="marine_cargo">Marine cargo</option>
+              <option value="excess_casualty">Excess casualty</option>
+            </select>
+          </label>
+          <label>Effective date
+            <input data-testid="new-effective" name="effectiveDate" type="date" required />
+          </label>
+          <label>Limit (USD)
+            <input data-testid="new-limit" name="limitAmount" type="number" min="1" required />
+          </label>
+          <label>Deductible (USD)
+            <input data-testid="new-deductible" name="deductible" type="number" min="0" required />
+          </label>
+          <button type="submit" data-testid="new-submit">Create submission</button>
+        </form>
+        <p id="new-result" data-testid="new-result" role="status"></p>
+      </section>
+    </main>
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>

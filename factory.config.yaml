@@ -1,0 +1,60 @@
+# Which implementation plugs into each seam. Swap a value, not the pipeline.
+# Every adapter implements a small TypeScript interface in factory/src/adapters/*/types.ts.
+
+target:
+  repo: .                 # git repo the factory works on (worktrees are cut from here)
+  subdir: target-app      # project root inside that repo; agents are confined to it
+  baseBranch: main
+
+tracker:
+  kind: local             # local | github | jira | azure-devops
+  local:
+    dir: tickets
+  github:
+    repo: ""              # owner/name; empty = the current gh repo
+  jira:
+    baseUrl: ${JIRA_BASE_URL}
+    email: ${JIRA_EMAIL}
+    apiToken: ${JIRA_API_TOKEN}
+    inReviewTransition: "In Review"
+  azure-devops:
+    orgUrl: ${AZDO_ORG_URL}
+    project: ${AZDO_PROJECT}
+    pat: ${AZDO_PAT}
+    inReviewState: "Resolved"
+
+environment:
+  kind: docker            # docker | aws (aws = dry-run plan; see docs/AWS.md)
+  docker:
+    image: postgres:16-alpine
+    canonicalContainer: sf-canonical-db
+    canonicalDatabase: canonical
+  aws:
+    region: us-east-1
+    cluster: software-factory
+    canonicalAuroraCluster: canonical-sanitized
+    subnetIds: []
+    securityGroupIds: []
+
+runtime:
+  kind: claude-code       # claude-code | (add yours: see docs/PORTABILITY.md)
+  claude-code:
+    binary: claude
+
+toolchain:
+  kind: typescript
+  typescript:
+    install: npm ci
+    typecheck: npm run typecheck
+    unit: npm test
+    e2e: npm run e2e
+    migrate: npm run db:migrate
+
+workspace:
+  # Worktrees live OUTSIDE the repo so agents never inherit instructions from
+  # parent directories (CLAUDE.md / AGENTS.md discovery walks upward).
+  worktrees: ~/.software-factory/worktrees
+
+pr:
+  push: false             # true = push branch and open a draft PR with `gh`
+  draft: true
